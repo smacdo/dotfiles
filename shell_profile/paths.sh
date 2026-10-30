@@ -46,6 +46,27 @@ add_path_back() {
     fi
 }
 
+#==============================================================================#
+# Remove duplicate PATH entries, keeping the first occurrence of each.
+#
+# System and per-machine rc files often re-add directories that are already in
+# PATH. bash calls this at the end of .bashrc; zsh keeps PATH unique with
+# `typeset -U` in .zshenv instead (this loop relies on sh/bash word splitting).
+#==============================================================================#
+dedupe_path() {
+  _new="" _old_ifs=$IFS
+  IFS=:
+  for _dir in $PATH; do
+    case ":$_new:" in
+      *:"$_dir":*) ;;
+      *) _new="${_new:+$_new:}$_dir" ;;
+    esac
+  done
+  IFS=$_old_ifs
+  PATH=$_new
+  unset _new _old_ifs _dir
+}
+
 # Some tools like to install to .local/bin
 add_path_back "$HOME/.local/bin" -f
 

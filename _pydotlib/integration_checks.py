@@ -186,6 +186,34 @@ def check_file_contains(path: str, expected: str) -> Check:
     return _run
 
 
+def check_path_has_no_duplicates(cmd: list[str]) -> Check:
+    """Run a shell that prints $PATH last and fail if any entry repeats."""
+    name = f"`{' '.join(cmd)}` PATH has no duplicate entries"
+
+    def _run(exec_fn: ExecFn) -> CheckResult:
+        result = exec_fn(cmd)
+        if result.returncode != 0:
+            return CheckResult(
+                name, False, f"exit {result.returncode}: {result.stderr.strip()}"
+            )
+        lines = [line for line in result.stdout.splitlines() if line.strip()]
+        if not lines:
+            return CheckResult(name, False, "no PATH printed")
+        entries = lines[-1].strip().split(":")
+        dupes = sorted({e for e in entries if entries.count(e) > 1})
+        if dupes:
+            return CheckResult(name, False, f"duplicate PATH entries: {dupes}")
+        return CheckResult(name, True)
+
+    return _run
+
+
+# Shells as a user gets them: bash via .bash_profile -> .bashrc (CI mode skips
+# the non-interactive early return), zsh interactive so .zshrc runs.
+BASH_PATH_CMD = ["env", "DOTFILE_CI_TEST_MODE=1", "bash", "-lc", 'echo "$PATH"']
+ZSH_PATH_CMD = ["zsh", "-ic", 'echo "$PATH"']
+
+
 def check_tmux_config(conf_path: str, socket: str = "dotfiles_ci_test") -> Check:
     """Pass if tmux loads `conf_path` without error.
 
@@ -293,6 +321,8 @@ def build_native_checks(home: str, dotfiles: str, *, platform: str) -> list[Chec
         check_command_succeeds(["vim", "-e", "-s", "-c", "q"]),
         check_command_succeeds(["nvim", "--headless", "-c", "q"]),
         check_tmux_config(f"{home}/.tmux.conf"),
+        check_path_has_no_duplicates(BASH_PATH_CMD),
+        check_path_has_no_duplicates(ZSH_PATH_CMD),
     ]
 
     if platform == "darwin":
@@ -445,4 +475,7 @@ BOOTSTRAP_CHECKS: list[Check] = [
     check_dir_non_empty(f"{_XDG_DATA}/nvim/plugged"),
     # powerlevel10k cloned — presence of .git confirms a real clone, not a stub dir.
     check_dir_exists(f"{_XDG_DATA}/powerlevel10k/.git"),
+    # Shell startup leaves PATH without repeated entries.
+    check_path_has_no_duplicates(BASH_PATH_CMD),
+    check_path_has_no_duplicates(ZSH_PATH_CMD),
 ]

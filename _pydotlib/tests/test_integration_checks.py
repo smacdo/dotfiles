@@ -13,6 +13,7 @@ from _pydotlib.integration_checks import (
     check_dir_non_empty,
     check_file_contains,
     check_file_not_exists,
+    check_path_has_no_duplicates,
     check_symlink,
     check_tmux_config,
 )
@@ -242,6 +243,59 @@ class CheckCommandOutputMatchesTests(unittest.TestCase):
         self.assertIn("Seattle", result.detail)
 
 
+class CheckPathHasNoDuplicatesTests(unittest.TestCase):
+    def test_passes_when_entries_are_unique(self):
+        exec_fn = MagicMock(return_value=_completed(0, stdout="/a:/b:/c\n"))
+        result = check_path_has_no_duplicates(["sh", "-c", "echo $PATH"])(exec_fn)
+        self.assertTrue(result.passed)
+
+    def test_fails_and_names_duplicates(self):
+        exec_fn = MagicMock(return_value=_completed(0, stdout="/a:/b:/a:/c:/b\n"))
+        result = check_path_has_no_duplicates(["sh", "-c", "echo $PATH"])(exec_fn)
+        self.assertFalse(result.passed)
+        self.assertIn("/a", result.detail)
+        self.assertIn("/b", result.detail)
+        self.assertNotIn("/c", result.detail)
+
+    def test_uses_last_non_empty_line(self):
+        # Shell startup may print banners before the PATH line.
+        exec_fn = MagicMock(return_value=_completed(0, stdout="welcome\n/a:/a\n\n"))
+        self.assertFalse(check_path_has_no_duplicates(["sh"])(exec_fn).passed)
+
+    def test_fails_when_no_output(self):
+        exec_fn = MagicMock(return_value=_completed(0, stdout="\n"))
+        result = check_path_has_no_duplicates(["sh"])(exec_fn)
+        self.assertFalse(result.passed)
+        self.assertIn("no PATH", result.detail)
+
+    def test_fails_when_command_errors(self):
+        exec_fn = MagicMock(return_value=_completed(1, stderr="boom"))
+        result = check_path_has_no_duplicates(["sh"])(exec_fn)
+        self.assertFalse(result.passed)
+        self.assertIn("exit 1", result.detail)
+
+
+def _path_check_names(checks: list) -> list[str]:
+    return [
+        c(MagicMock(return_value=_completed(0, stdout="/a\n"))).name
+        for c in checks
+    ]
+
+
+class PathDuplicateChecksRegisteredTests(unittest.TestCase):
+    def test_bootstrap_checks_cover_bash_and_zsh(self):
+        names = [n for n in _path_check_names(BOOTSTRAP_CHECKS) if "no duplicate" in n]
+        self.assertTrue(any("bash" in n for n in names), names)
+        self.assertTrue(any("zsh" in n for n in names), names)
+
+    def test_native_checks_cover_bash_and_zsh(self):
+        for platform in ("linux", "darwin"):
+            checks = build_native_checks("/h", "/h/.dotfiles", platform=platform)
+            names = [n for n in _path_check_names(checks) if "no duplicate" in n]
+            self.assertTrue(any("bash" in n for n in names), (platform, names))
+            self.assertTrue(any("zsh" in n for n in names), (platform, names))
+
+
 class BootstrapChecksSmokeTests(unittest.TestCase):
     def test_suite_is_non_empty(self):
         self.assertTrue(len(BOOTSTRAP_CHECKS) > 0)
@@ -375,13 +429,13 @@ class NativeChecksSmokeTests(unittest.TestCase):
     def test_darwin_includes_macos_specific_checks(self):
         checks = build_native_checks("/Users/user", "/Users/user/.dotfiles", platform="darwin")
         names = [c(MagicMock(return_value=_completed(0, stdout=""))).name for c in checks]
-        macos_names = [n for n in names if "DOT_OS" in n or "DOT_DIST" in n or "zsh" in n]
+        macos_names = [n for n in names if "DOT_OS" in n or "DOT_DIST" in n or "zsh -ilc" in n]
         self.assertGreater(len(macos_names), 0)
 
     def test_linux_excludes_macos_specific_checks(self):
         checks = build_native_checks("/home/user", "/home/user/.dotfiles", platform="linux")
         names = [c(MagicMock(return_value=_completed(0, stdout=""))).name for c in checks]
-        macos_names = [n for n in names if "DOT_OS" in n or "DOT_DIST" in n or "zsh" in n]
+        macos_names = [n for n in names if "DOT_OS" in n or "DOT_DIST" in n or "zsh -ilc" in n]
         self.assertEqual(len(macos_names), 0)
 
     def test_every_check_is_callable_and_returns_result(self):

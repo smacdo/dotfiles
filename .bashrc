@@ -181,4 +181,7 @@ source_first \
   "${XDG_CONFIG_HOME:-${HOME}/.config}/dotfiles/my_bashrc.sh" \
   "${HOME}/.my_bashrc.sh"
 
+# System and per-machine rc files re-add directories; drop the duplicates last.
+dedupe_path
+
 ### end of config - there should be no lines below this one! ###
