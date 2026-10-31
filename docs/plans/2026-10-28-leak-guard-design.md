@@ -120,7 +120,7 @@ naming the bypass.
 3. Honor `--dry-run`. A write failure (no `.git/`, read-only mount) logs a warning and never
    fails the bootstrap.
 
-**Docs.** CLAUDE.md (Key Directories plus a short Policies note), a README line, and a
+**Docs.** AGENTS.md (Key Directories plus a short Policies note), a README line, and a
 CHANGELOG entry: hook added, re-run bootstrap to enable, personal denylist optional.
 
 ## Testing
