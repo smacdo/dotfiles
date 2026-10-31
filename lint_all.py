@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 
+from _pydotlib.sentinel import END_OF_CONFIG_FILES, END_OF_CONFIG_SENTINEL, lines_after_sentinel
+
 SH_EXTS = [".sh"]
 SH_SHEBANGS = ["#!/bin/sh", "#!/bin/bash"]
 
@@ -18,9 +20,6 @@ PY_SHEBANGS = ["#!/usr/bin/env python3"]
 BASH_CONFIG_FILES = [".bash_profile", ".bashrc"]
 DOTFILES_SH_SCRIPTS: list[str] = []
 DOTFILES_PY_SCRIPTS = [os.path.basename(__file__), "bootstrap.py", "run_tests.py"]
-
-END_OF_CONFIG_SENTINEL = "### end of config - there should be no lines below this one! ###"
-END_OF_CONFIG_FILES = [".bashrc", ".zshrc"]
 
 # Keep CI and local linting on the same tool releases. The repository's
 # ruff.toml separately owns the enabled-rule policy so an upstream default
@@ -198,22 +197,7 @@ def find_shell_scripts(
 ################################################################################
 def check_sentinel_is_last(file_path: str, sentinel: str) -> list[tuple[int, str]]:
     with open(file_path) as f:
-        lines = f.readlines()
-
-    sentinel_index = None
-    for i, line in enumerate(lines):
-        if line.strip() == sentinel:
-            sentinel_index = i
-
-    if sentinel_index is None:
-        return [(0, f"sentinel not found: {sentinel!r}")]
-
-    violations = []
-    for i, line in enumerate(lines[sentinel_index + 1 :], start=sentinel_index + 2):
-        if line.strip():
-            violations.append((i, line.rstrip()))
-
-    return violations
+        return lines_after_sentinel(f.read(), sentinel)
 
 
 ################################################################################
