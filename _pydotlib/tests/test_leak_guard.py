@@ -225,6 +225,26 @@ class TestParseAddedLines(unittest.TestCase):
         text = "diff --git a/f b/f\n+++ weird/f\n@@ -1 +0,0 @@\n-x\n"
         self.assertEqual(lg.parse_added_lines(text), [])
 
+    def test_context_lines_inside_hunk_keep_later_additions(self) -> None:
+        text = "diff --git a/f b/f\n+++ b/f\n@@ -1,4 +1,4 @@\n-a\n+A\n b\n c\n-d\n+D\n@@ -9 +9,2 @@\n-i\n+I\n+J\n"
+        got = [(a.line, a.text) for a in lg.parse_added_lines(text)]
+        self.assertEqual(got, [(1, "A"), (4, "D"), (9, "I"), (10, "J")])
+
+    def test_blank_context_line_from_suppress_blank_empty(self) -> None:
+        text = "diff --git a/f b/f\n+++ b/f\n@@ -1,3 +1,3 @@\n-a\n+A\n\n-c\n+C\n"
+        got = [(a.line, a.text) for a in lg.parse_added_lines(text)]
+        self.assertEqual(got, [(1, "A"), (3, "C")])
+
+    def test_no_newline_marker_mid_hunk(self) -> None:
+        text = "diff --git a/f b/f\n+++ b/f\n@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n"
+        self.assertEqual([(a.line, a.text) for a in lg.parse_added_lines(text)], [(1, "new")])
+
+    def test_stray_line_inside_hunk_fails_closed(self) -> None:
+        text = "diff --git a/f b/f\n+++ b/f\n@@ -0,0 +1,2 @@\n+x\ngarbage\n+y\n"
+        with self.assertRaises(DiffParseError) as cm:
+            lg.parse_added_lines(text)
+        self.assertIn("garbage", str(cm.exception))
+
     def test_plusplus_content_line(self) -> None:
         text = "diff --git a/f b/f\n+++ b/f\n@@ -0,0 +1,2 @@\n+++ x\n+y\n"
         got = [(a.line, a.text) for a in lg.parse_added_lines(text)]
@@ -268,12 +288,18 @@ def _chdir(path: Path):
 
 
 class TestMessageLines(unittest.TestCase):
-    def test_comments_and_scissors(self) -> None:
-        text = "subject\n# comment\n\nbody\n# ------------------------ >8 ------------------------\ndiff junk\n"
+    def test_keeps_comment_lines_and_stops_at_scissors(self) -> None:
+        text = "subject\n# comment\nbody\n# ------------------------ >8 ------------------------\ndiff junk\n"
         self.assertEqual(
             lg.message_lines(text, "msg"),
-            [AddedLine("msg", 1, "subject"), AddedLine("msg", 3, ""), AddedLine("msg", 4, "body")],
+            [AddedLine("msg", 1, "subject"), AddedLine("msg", 2, "# comment"), AddedLine("msg", 3, "body")],
         )
+
+    def test_scissors_uses_comment_chars(self) -> None:
+        semi = "a\n; ------------------------ >8 ------------------------\nb\n"
+        self.assertEqual([x.text for x in lg.message_lines(semi, "m", (";",))], ["a"])
+        self.assertEqual([x.text for x in lg.message_lines(semi, "m")], ["a", "; ------------------------ >8 ------------------------", "b", ""])
+        self.assertEqual([x.text for x in lg.message_lines(semi, "m", ("#", ";"))], ["a"])
 
 
 class TestFormatReport(unittest.TestCase):
@@ -411,6 +437,12 @@ class TestPreCommit(GitRepoCase):
         self.git("mv", "githooks/denylist", "moved.txt")
         self.assert_blocked(self.run_cli("hook", "pre-commit"), "moved.txt:1: [home-path]")
 
+    def test_inter_hunk_context_config_ignored(self) -> None:
+        self.commit("notes.txt", "one\ntwo\nthree\nfour\nfive\n")
+        self.git("config", "--local", "diff.interHunkContext", "10")
+        self.stage("notes.txt", f"ONE\ntwo\nthree\n{BAD_HOME}\nfive\n")
+        self.assert_blocked(self.run_cli("hook", "pre-commit"), "notes.txt:4: [home-path]")
+
     def test_real_commit_through_hooks_path(self) -> None:
         self.git("config", "--local", "core.hooksPath", str(ROOT / "githooks"))
         self.commit("notes.txt", "clean\n")
@@ -433,8 +465,29 @@ class TestCommitMsg(GitRepoCase):
         result = self.run_msg(f"add link\n\nsee https://{SHARED_TERM}/x\n")
         self.assert_blocked(result, "commit-msg:3: [denylist:githooks/denylist:")
 
-    def test_term_in_comment_passes(self) -> None:
-        self.assert_passed(self.run_msg(f"add link\n# {SHARED_TERM}\n"))
+    def test_term_in_comment_line_blocks(self) -> None:
+        self.assert_blocked(self.run_msg(f"add link\n# {SHARED_TERM}\n"), "commit-msg:2: [denylist:githooks/denylist:")
+
+    def test_real_commit_with_hash_message_blocks(self) -> None:
+        self.git("config", "--local", "core.hooksPath", str(ROOT / "githooks"))
+        self.stage("a.txt", "clean\n")
+        result = subprocess.run(
+            ["git", "commit", "-q", "-m", f"#{SHARED_TERM} hotfix"], cwd=self.repo, env=self.env, capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("commit-msg:1: [denylist:githooks/denylist:", result.stderr)
+
+    def test_scissors_honors_comment_char(self) -> None:
+        self.git("config", "--local", "core.commentChar", ";")
+        semi = f"subject\n; ------------------------ >8 ------------------------\n{SHARED_TERM}\n"
+        self.assert_passed(self.run_msg(semi))
+        hashed = f"subject\n# ------------------------ >8 ------------------------\n{SHARED_TERM}\n"
+        self.assert_blocked(self.run_msg(hashed), "commit-msg:3:")
+
+    def test_scissors_with_auto_comment_char(self) -> None:
+        self.git("config", "--local", "core.commentChar", "auto")
+        for char in "#;":
+            self.assert_passed(self.run_msg(f"subject\n{char} ------------------------ >8 ------------------------\n{SHARED_TERM}\n"))
 
     def test_term_below_scissors_passes(self) -> None:
         text = f"subject\n# ------------------------ >8 ------------------------\n+{SHARED_TERM}\n"
@@ -492,6 +545,61 @@ class TestPrePush(GitRepoCase):
     def test_malformed_input_fails_closed(self) -> None:
         self.commit("a.txt", "clean\n")
         self.assert_blocked(self.run_cli("hook", "pre-push", "origin", stdin="garbage\n"), "--no-verify")
+
+    def test_inter_hunk_context_config_ignored(self) -> None:
+        self.commit("notes.txt", "one\ntwo\nthree\nfour\nfive\n")
+        self.git("config", "--local", "diff.interHunkContext", "10")
+        head = self.commit("notes.txt", f"ONE\ntwo\nthree\n{BAD_HOME}\nfive\n")
+        self.assert_blocked(self.push(head), "notes.txt:4: [home-path]")
+
+    def push_ref(self, ref: str) -> subprocess.CompletedProcess[str]:
+        sha = self.git("rev-parse", ref)
+        return self.run_cli("hook", "pre-push", "origin", stdin=f"{ref} {sha} {ref} {ZERO}\n")
+
+    def make_blob(self, content: str) -> str:
+        self.write("blob-src", content)
+        return self.git("hash-object", "-w", "blob-src")
+
+    def test_annotated_tag_message_blocks(self) -> None:
+        self.commit("a.txt", "clean\n")
+        self.git("tag", "-a", "v1", "-m", f"release for {SHARED_TERM}")
+        self.assert_blocked(self.push_ref("refs/tags/v1"), "tag:v1:1: [denylist:githooks/denylist:")
+
+    def test_nested_tag_messages_scanned(self) -> None:
+        self.commit("a.txt", "clean\n")
+        self.git("tag", "-a", "inner", "-m", f"inner {SHARED_TERM}")
+        self.git("tag", "-a", "outer", "-m", "outer clean", "inner")
+        self.assert_blocked(self.push_ref("refs/tags/outer"), "tag:outer:1: [denylist:githooks/denylist:")
+
+    def test_annotated_tag_peels_to_commit_range(self) -> None:
+        self.commit("notes.txt", f"{BAD_HOME}\n")
+        self.git("tag", "-a", "v1", "-m", "clean release")
+        self.assert_blocked(self.push_ref("refs/tags/v1"), "notes.txt:1: [home-path]")
+
+    def test_lightweight_tag_on_clean_commit_passes(self) -> None:
+        self.commit("a.txt", "clean\n")
+        self.git("tag", "v2")
+        self.assert_passed(self.push_ref("refs/tags/v2"))
+
+    def test_tag_on_blob_with_home_path_blocks(self) -> None:
+        self.commit("a.txt", "clean\n")
+        blob = self.make_blob(f"ok\n{BAD_HOME}\n")
+        self.git("tag", "-a", "b1", "-m", "blob tag", blob)
+        self.assert_blocked(self.push_ref("refs/tags/b1"), f"blob:{blob[:7]}:2: [home-path]")
+        self.git("tag", "b2", blob)
+        self.assert_blocked(self.push_ref("refs/tags/b2"), f"blob:{blob[:7]}:2: [home-path]")
+
+    def test_tag_on_binary_blob_skipped(self) -> None:
+        self.commit("a.txt", "clean\n")
+        self.write("bin-src", b"\x00" + BAD_HOME.encode())
+        blob = self.git("hash-object", "-w", "bin-src")
+        self.git("tag", "bb", blob)
+        self.assert_passed(self.push_ref("refs/tags/bb"))
+
+    def test_tag_on_tree_fails_closed(self) -> None:
+        self.commit("a.txt", "clean\n")
+        self.git("tag", "-a", "t1", "-m", "tree tag", "HEAD^{tree}")
+        self.assert_blocked(self.push_ref("refs/tags/t1"), "pushing a tree object", "--no-verify")
 
     def test_pushed_added_lines_paths_and_line_numbers(self) -> None:
         head = self.commit("f.txt", "x\ny\n", msg="subject\n\nbody")

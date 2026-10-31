@@ -79,7 +79,7 @@ def parse_denylist(text: str, source: str) -> list[Rule]:
     return rules
 
 
-_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _C_ESCAPES = {"t": 9, "n": 10, "r": 13, "a": 7, "b": 8, "f": 12, "v": 11, '"': 34, "\\": 92}
 
 
@@ -121,33 +121,49 @@ def _new_path(header: str) -> str | None:
 def parse_added_lines(diff_text: str) -> list[AddedLine]:
     """Extracts added lines (with new-side line numbers) from `git diff`/`git log -p` -U0 output.
 
-    Raises DiffParseError if a hunk adds lines under a `+++` header whose path can't be parsed.
+    A hunk ends once the line counts in its `@@` header are used up. Raises DiffParseError if a
+    hunk adds lines under a `+++` header whose path can't be parsed, or if an unfinished hunk
+    contains a line that isn't `+`, `-`, context, `\\`, or a new header.
     """
     out: list[AddedLine] = []
     path: str | None = None
     bad_header: str | None = None
-    lineno = 0
+    lineno = old_left = new_left = 0
     in_hunk = False
     for line in diff_text.split("\n"):
         line = line.removesuffix("\r")
         if line.startswith("diff --git "):
             path, bad_header, in_hunk = None, None, False
-        elif in_hunk and line.startswith("+"):
-            if path is not None:
-                out.append(AddedLine(path, lineno, line[1:]))
-            lineno += 1
-        elif in_hunk and (line.startswith("-") or line.startswith("\\")):
             continue
+        m = _HUNK_RE.match(line)
+        if in_hunk and m is None:
+            kind = line[:1]
+            if kind == "+":
+                if path is not None:
+                    out.append(AddedLine(path, lineno, line[1:]))
+                lineno += 1
+                new_left -= 1
+            elif kind == "-":
+                old_left -= 1
+            elif kind in (" ", ""):  # context; empty under diff.suppressBlankEmpty
+                lineno += 1
+                old_left -= 1
+                new_left -= 1
+            elif kind != "\\":
+                raise DiffParseError(f"unexpected line {line!r} inside a hunk of {path!r}")
+            in_hunk = old_left > 0 or new_left > 0
         elif line.startswith("+++ "):
             in_hunk = False
             target = line[4:]
             path = _new_path(target)
             bad_header = target if path is None and target.removesuffix("\t") != "/dev/null" else None
-        elif (m := _HUNK_RE.match(line)) is not None:
-            if path is None and bad_header is not None and m.group(2) != "0":
+        elif m is not None:
+            old_left = 1 if m.group(1) is None else int(m.group(1))
+            new_left = 1 if m.group(3) is None else int(m.group(3))
+            if path is None and bad_header is not None and new_left != 0:
                 raise DiffParseError(f"cannot parse file header {line!r} after '+++ {bad_header}'")
             in_hunk = path is not None
-            lineno = int(m.group(1))
+            lineno = int(m.group(2))
         else:
             in_hunk = False
     return out
@@ -174,7 +190,7 @@ def scan_lines(lines: Iterable[AddedLine], rules: Sequence[Rule]) -> list[Hit]:
 
 GUARD_ROOT = Path(__file__).resolve().parent.parent
 SHARED_DENYLIST = "githooks/denylist"
-SCISSORS = "# ------------------------ >8 ------------------------"
+SCISSORS_BODY = " ------------------------ >8 ------------------------"
 BYPASS = "bypass (deliberate exceptions only): git commit --no-verify / git push --no-verify"
 SENTINEL_RULE = "end-of-config-sentinel"
 
@@ -182,10 +198,11 @@ _SENTINEL_HINT = "keep the end-of-config sentinel last; put additions above it o
 _MAX_TEXT = 160
 _BINARY_PROBE_BYTES = 8192
 _SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-# Pinned so user config (diff.noprefix, diff.mnemonicPrefix, diff.renames, textconv, external
-# diff tools, color) can't change the format parse_added_lines reads.
+# Pinned so user config (diff.noprefix, diff.mnemonicPrefix, diff.renames, diff.interHunkContext,
+# textconv, external diff tools, color) can't change the format parse_added_lines reads.
 _DIFF_FLAGS = (
     "-U0",
+    "--inter-hunk-context=0",
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
@@ -247,16 +264,32 @@ def load_rules(guard_root: Path, personal_path: Path) -> tuple[list[Rule], list[
     return rules, warnings
 
 
-def message_lines(text: str, source: str) -> list[AddedLine]:
-    """Returns commit message lines, skipping `#` comments and everything from the scissors line on."""
+def message_lines(text: str, source: str, comment_chars: Sequence[str] = ("#",)) -> list[AddedLine]:
+    """Returns every commit message line before the scissors line (`<comment char>` + SCISSORS_BODY).
+
+    Comment lines are kept: under `-m`, `-F`, or `--cleanup=verbatim|whitespace` git commits them.
+    """
+    scissors = {c + SCISSORS_BODY for c in comment_chars}
     out: list[AddedLine] = []
     for lineno, raw in enumerate(text.split("\n"), start=1):
         line = raw.removesuffix("\r")
-        if line == SCISSORS:
+        if line in scissors:
             break
-        if not line.startswith("#"):
-            out.append(AddedLine(source, lineno, line))
+        out.append(AddedLine(source, lineno, line))
     return out
+
+
+def comment_chars(repo: Path) -> tuple[str, ...]:
+    """Returns the comment characters git may use for the scissors line (`core.commentChar`)."""
+    result = subprocess.run(
+        ["git", "config", "--get", "core.commentChar"], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False
+    )
+    if result.returncode == 1:
+        return ("#",)
+    if result.returncode != 0:
+        raise GitError(f"`git config --get core.commentChar` failed (exit {result.returncode}): {result.stderr.strip()}")
+    value = result.stdout.rstrip("\n")
+    return ("#", ";") if value == "auto" else (value,)
 
 
 def staged_added_lines(repo_root: Path) -> list[AddedLine]:
@@ -303,8 +336,40 @@ def _log_added_lines(repo_root: Path, revs: Sequence[str]) -> list[AddedLine]:
     return out
 
 
+def _short_ref(ref: str) -> str:
+    for prefix in ("refs/tags/", "refs/heads/", "refs/"):
+        if ref.startswith(prefix):
+            return ref[len(prefix) :]
+    return ref
+
+
+def _text_lines(source: str, data: bytes) -> list[AddedLine]:
+    """Returns every line of `data` as an AddedLine, or nothing if it looks binary."""
+    if b"\0" in data[:_BINARY_PROBE_BYTES]:
+        return []
+    text = data.decode("utf-8", errors="replace")
+    return [AddedLine(source, n, line.removesuffix("\r")) for n, line in enumerate(text.split("\n"), start=1)]
+
+
+def _peel_tags(repo_root: Path, sha: str, source: str) -> tuple[str, str, list[AddedLine]]:
+    """Follows a (possibly nested) annotated tag; returns the final (sha, type) and the tag messages."""
+    lines: list[AddedLine] = []
+    kind = "tag"
+    while kind == "tag":
+        text = _git(repo_root, "cat-file", "tag", sha).decode("utf-8", errors="replace")
+        header, _, message = text.partition("\n\n")
+        fields = dict(h.split(" ", 1) for h in header.split("\n") if " " in h)
+        sha, kind = fields["object"], fields["type"]
+        lines.extend(AddedLine(source, n, line) for n, line in enumerate(message.split("\n"), start=1) if line)
+    return sha, kind, lines
+
+
+class UnscannableObjectError(Exception):
+    """Raised when a push publishes an object type the guard can't scan."""
+
+
 def pushed_added_lines(repo_root: Path, ref_lines: Iterable[str]) -> list[AddedLine]:
-    """Returns added and message lines for every commit a push would publish.
+    """Returns added, commit message, tag message, and blob lines for everything a push would publish.
 
     `ref_lines` are pre-push stdin lines: `<local ref> <local sha> <remote ref> <remote sha>`.
     """
@@ -315,14 +380,24 @@ def pushed_added_lines(repo_root: Path, ref_lines: Iterable[str]) -> list[AddedL
             continue
         if len(fields) != 4 or not all(_SHA_RE.fullmatch(f) for f in (fields[1], fields[3])):
             raise ValueError(f"unexpected pre-push input line: {raw.rstrip()!r}")
-        local_sha, remote_sha = fields[1], fields[3]
+        local_ref, local_sha, remote_sha = fields[0], fields[1], fields[3]
         if set(local_sha) == {"0"}:
             continue
-        if set(remote_sha) != {"0"} and _has_commit(repo_root, remote_sha):
-            revs = [f"{remote_sha}..{local_sha}"]
+        sha = local_sha
+        kind = _git(repo_root, "cat-file", "-t", sha).decode().strip()
+        if kind == "tag":
+            sha, kind, tag_lines = _peel_tags(repo_root, sha, f"tag:{_short_ref(local_ref)}")
+            out.extend(tag_lines)
+        if kind == "blob":
+            out.extend(_text_lines(f"blob:{sha[:7]}", _git(repo_root, "cat-file", "blob", sha)))
+        elif kind == "tree":
+            raise UnscannableObjectError(f"pushing a tree object ({local_ref}) isn't scanned; use --no-verify if intentional")
+        elif kind != "commit":
+            raise UnscannableObjectError(f"pushing a {kind} object ({local_ref}) isn't scanned; use --no-verify if intentional")
+        elif set(remote_sha) != {"0"} and _has_commit(repo_root, remote_sha):
+            out.extend(_log_added_lines(repo_root, [f"{remote_sha}..{sha}"]))
         else:
-            revs = [local_sha, "--not", "--remotes"]
-        out.extend(_log_added_lines(repo_root, revs))
+            out.extend(_log_added_lines(repo_root, [sha, "--not", "--remotes"]))
     return list(dict.fromkeys(out))
 
 
@@ -375,8 +450,7 @@ def _scan(paths: Sequence[str], rules: Sequence[Rule]) -> int:
         if b"\0" in data[:_BINARY_PROBE_BYTES]:
             binary += 1
             continue
-        text = data.decode("utf-8", errors="replace")
-        lines.extend(AddedLine(label, n, line.removesuffix("\r")) for n, line in enumerate(text.split("\n"), start=1))
+        lines.extend(_text_lines(label, data))
 
     hits = scan_lines(lines, rules)
     code = _report(hits)
@@ -452,7 +526,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         return _scan(args.paths, rules)
     if args.hook == "commit-msg":
         text = Path(args.file).read_bytes().decode("utf-8", errors="replace")
-        return _report(scan_lines(message_lines(text, "commit-msg"), rules))
+        return _report(scan_lines(message_lines(text, "commit-msg", comment_chars(Path.cwd())), rules))
     repo = repo_toplevel(Path.cwd())
     if args.hook == "pre-commit":
         return _report(scan_lines(staged_added_lines(repo), rules) + staged_sentinel_hits(repo))
@@ -468,6 +542,8 @@ def main(argv: list[str]) -> int:
         _err(f"leak-guard: bad denylist entry: {e}")
     except DiffParseError as e:
         _err(f"leak-guard: could not parse git output, blocking to be safe: {e}")
+    except UnscannableObjectError as e:
+        _err(f"leak-guard: {e}")
     except Exception as e:
         _err(f"leak-guard: internal error, blocking to be safe: {type(e).__name__}: {e}")
     _err(BYPASS)
