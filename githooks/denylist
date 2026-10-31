@@ -1,0 +1,8 @@
+# Shared leak-guard denylist (tracked). Only widely public terms belong here;
+# private terms go in the untracked personal denylist
+# ($XDG_CONFIG_HOME/dotfiles/commit-denylist). Matching a parent domain also
+# covers its subdomains.
+tfbnw.net
+internalfb.com
+fburl.com
+facebook.net

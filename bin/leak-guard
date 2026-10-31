@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""Block commits and pushes that add secrets, home paths, or denylisted names.
+
+CLI shell only — the logic lives in _pydotlib/leak_guard.py. See `leak-guard --help`.
+"""
+
+import os
+import pathlib
+import sys
+
+_root = os.environ.get("S_DOTFILE_ROOT") or str(
+    pathlib.Path(__file__).resolve().parent.parent
+)
+if _root not in sys.path:
+    sys.path.insert(0, _root)
+
+from _pydotlib import leak_guard  # noqa: E402  (sys.path set above)
+
+if __name__ == "__main__":
+    raise SystemExit(leak_guard.main(sys.argv[1:]))

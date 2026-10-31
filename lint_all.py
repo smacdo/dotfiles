@@ -290,6 +290,7 @@ def main() -> int:
 
         failed_bin_py_files = lint_py_files(
             find_shell_scripts("bin", PY_EXTS, PY_SHEBANGS)
+            + find_shell_scripts("githooks", PY_EXTS, PY_SHEBANGS)
         )
         failed_py_files += failed_bin_py_files
 

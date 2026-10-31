@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Git pre-commit hook: scan staged changes for leaks (see bin/leak-guard)."""
+
+import sys
+from pathlib import Path
+
+# Resolve the repo from this file, not S_DOTFILE_ROOT, so the hook always runs its own checkout.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from _pydotlib import leak_guard  # noqa: E402  (sys.path set above)
+
+if __name__ == "__main__":
+    raise SystemExit(leak_guard.main(["hook", "pre-commit", *sys.argv[1:]]))

@@ -1,8 +1,18 @@
-"""Pure scanning core for the leak guard: rules, denylist parsing, diff parsing, line scanning."""
+"""Leak guard: a pure scanning core (rules, denylist and diff parsing, line scanning), then the
+git plumbing and CLI behind bin/leak-guard and the githooks/ wrappers."""
 
+import argparse
+import os
 import re
+import secrets
+import subprocess
+import sys
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
+
+from _pydotlib.sentinel import END_OF_CONFIG_FILES, lines_after_sentinel
+from _pydotlib.xdg import xdg_config_dir
 
 ALLOW_MARKER = "leak-guard: allow"
 PATH_ALLOWLIST: frozenset[str] = frozenset({"_pydotlib/tests/test_leak_guard.py", "githooks/denylist"})
@@ -157,3 +167,308 @@ def scan_lines(lines: Iterable[AddedLine], rules: Sequence[Rule]) -> list[Hit]:
             continue
         hits.extend(Hit(added.path, added.line, r.name, added.text, r.hint) for r in rules if _rule_matches(r, added.text))
     return hits
+
+
+# Git plumbing and CLI. Two repos are in play: the guard checkout (`guard_root`, where the module
+# and the shared denylist live) and the repo being scanned (`repo_root`, the caller's checkout).
+
+GUARD_ROOT = Path(__file__).resolve().parent.parent
+SHARED_DENYLIST = "githooks/denylist"
+SCISSORS = "# ------------------------ >8 ------------------------"
+BYPASS = "bypass (deliberate exceptions only): git commit --no-verify / git push --no-verify"
+SENTINEL_RULE = "end-of-config-sentinel"
+
+_SENTINEL_HINT = "keep the end-of-config sentinel last; put additions above it or in ~/.config/dotfiles/my_*.sh"
+_MAX_TEXT = 160
+_BINARY_PROBE_BYTES = 8192
+_SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+# Pinned so user config (diff.noprefix, diff.mnemonicPrefix, diff.renames, textconv, external
+# diff tools, color) can't change the format parse_added_lines reads.
+_DIFF_FLAGS = (
+    "-U0",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--text",
+    "--no-renames",
+    "--no-relative",
+    "--submodule=short",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+)
+
+
+class GitError(Exception):
+    """Raised when a git command exits non-zero."""
+
+
+def _git(repo: Path, *args: str) -> bytes:
+    result = subprocess.run(
+        ["git", "-c", "core.quotePath=false", *args], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, check=False
+    )
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise GitError(f"`git {' '.join(args)}` failed (exit {result.returncode}): {detail}")
+    return result.stdout
+
+
+def repo_toplevel(cwd: Path) -> Path:
+    """Returns the top-level directory of the git checkout containing `cwd`."""
+    return Path(os.fsdecode(_git(cwd, "rev-parse", "--show-toplevel").rstrip(b"\n")))
+
+
+def default_personal_denylist() -> Path:
+    """Returns the untracked per-machine denylist path."""
+    return xdg_config_dir() / "dotfiles" / "commit-denylist"
+
+
+def _read_denylist(path: Path, source: str) -> list[Rule]:
+    """Parses a denylist file; raises FileNotFoundError if it's absent."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as e:
+        raise DenylistError(f"{path}: not valid UTF-8: {e}") from e
+    return parse_denylist(text, source)
+
+
+def load_rules(guard_root: Path, personal_path: Path) -> tuple[list[Rule], list[str]]:
+    """Returns built-in, shared (`<guard_root>/githooks/denylist`) and personal rules, plus warnings."""
+    rules = list(BUILTIN_RULES)
+    warnings: list[str] = []
+    shared = guard_root / SHARED_DENYLIST
+    try:
+        rules += _read_denylist(shared, SHARED_DENYLIST)
+    except FileNotFoundError:
+        warnings.append(f"shared denylist not found at {shared}")
+    try:
+        rules += _read_denylist(personal_path, str(personal_path))
+    except FileNotFoundError:
+        warnings.append(f"personal denylist not found at {personal_path}; run bootstrap.py to create it")
+    return rules, warnings
+
+
+def message_lines(text: str, source: str) -> list[AddedLine]:
+    """Returns commit message lines, skipping `#` comments and everything from the scissors line on."""
+    out: list[AddedLine] = []
+    for lineno, raw in enumerate(text.split("\n"), start=1):
+        line = raw.removesuffix("\r")
+        if line == SCISSORS:
+            break
+        if not line.startswith("#"):
+            out.append(AddedLine(source, lineno, line))
+    return out
+
+
+def staged_added_lines(repo_root: Path) -> list[AddedLine]:
+    """Returns the lines the index adds relative to HEAD in `repo_root`."""
+    raw = _git(repo_root, "diff", "--cached", *_DIFF_FLAGS)
+    return parse_added_lines(raw.decode("utf-8", errors="replace"))
+
+
+def staged_sentinel_hits(repo_root: Path) -> list[Hit]:
+    """Returns a Hit for each line below the end-of-config sentinel in staged shell rc files."""
+    raw = _git(repo_root, "diff", "--cached", "--name-only", "-z", "--no-renames", "--no-relative", "--diff-filter=d", "--", *END_OF_CONFIG_FILES)
+    staged = {os.fsdecode(name) for name in raw.split(b"\0") if name}
+    hits: list[Hit] = []
+    for path in END_OF_CONFIG_FILES:
+        if path in staged:
+            text = _git(repo_root, "cat-file", "blob", f":{path}").decode("utf-8", errors="replace")
+            hits.extend(Hit(path, lineno, SENTINEL_RULE, line, _SENTINEL_HINT) for lineno, line in lines_after_sentinel(text))
+    return hits
+
+
+def _has_commit(repo_root: Path, sha: str) -> bool:
+    result = subprocess.run(
+        ["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=repo_root, stdin=subprocess.DEVNULL, capture_output=True, check=False
+    )
+    return result.returncode == 0
+
+
+def _log_added_lines(repo_root: Path, revs: Sequence[str]) -> list[AddedLine]:
+    """Returns added lines and message lines for each commit in `revs`, one commit at a time."""
+    # A per-run random tag keeps file content from forging commit boundaries.
+    tag = f"leak-guard-{secrets.token_hex(8)}"
+    start, end = f"\0{tag}-start ", f"\0{tag}-end\n"
+    fmt = f"--format=%x00{tag}-start %H%n%B%x00{tag}-end"
+    raw = _git(repo_root, "log", "-p", "--root", "--no-show-signature", *_DIFF_FLAGS, fmt, *revs, "--")
+    out: list[AddedLine] = []
+    for chunk in raw.decode("utf-8", errors="replace").split(start)[1:]:
+        header, found, diff = chunk.partition(end)
+        if not found:
+            raise DiffParseError(f"git log output is missing a commit trailer near {chunk[:60]!r}")
+        sha, _, body = header.partition("\n")
+        source = f"commit:{sha[:7]}"
+        out.extend(AddedLine(source, n, line.removesuffix("\r")) for n, line in enumerate(body.split("\n"), start=1) if line)
+        out.extend(parse_added_lines(diff))
+    return out
+
+
+def pushed_added_lines(repo_root: Path, ref_lines: Iterable[str]) -> list[AddedLine]:
+    """Returns added and message lines for every commit a push would publish.
+
+    `ref_lines` are pre-push stdin lines: `<local ref> <local sha> <remote ref> <remote sha>`.
+    """
+    out: list[AddedLine] = []
+    for raw in ref_lines:
+        fields = raw.split()
+        if not fields:
+            continue
+        if len(fields) != 4 or not all(_SHA_RE.fullmatch(f) for f in (fields[1], fields[3])):
+            raise ValueError(f"unexpected pre-push input line: {raw.rstrip()!r}")
+        local_sha, remote_sha = fields[1], fields[3]
+        if set(local_sha) == {"0"}:
+            continue
+        if set(remote_sha) != {"0"} and _has_commit(repo_root, remote_sha):
+            revs = [f"{remote_sha}..{local_sha}"]
+        else:
+            revs = [local_sha, "--not", "--remotes"]
+        out.extend(_log_added_lines(repo_root, revs))
+    return list(dict.fromkeys(out))
+
+
+def _truncate(text: str) -> str:
+    return text if len(text) <= _MAX_TEXT else text[: _MAX_TEXT - 3] + "..."
+
+
+def format_report(hits: Sequence[Hit]) -> list[str]:
+    """Returns the report lines for `hits`: one per hit, then deduplicated fixes, then the bypass."""
+    lines = [f"{h.path}:{h.line}: [{h.rule}] {_truncate(h.text)}" for h in hits]
+    lines += [f"fix: {hint}" for hint in dict.fromkeys(h.hint for h in hits)]
+    lines.append(BYPASS)
+    return lines
+
+
+def _err(message: str) -> None:
+    print(message, file=sys.stderr)
+
+
+def _report(hits: Sequence[Hit]) -> int:
+    if not hits:
+        return 0
+    for line in format_report(hits):
+        _err(line)
+    return 1
+
+
+def _scan(paths: Sequence[str], rules: Sequence[Rule]) -> int:
+    if paths:
+        missing = [p for p in paths if not (os.path.islink(p) or os.path.isfile(p))]
+        if missing:
+            _err(f"leak-guard: not a file: {', '.join(missing)}")
+            return 2
+        targets = [(p, Path(p)) for p in paths]
+    else:
+        repo = repo_toplevel(Path.cwd())
+        names = [os.fsdecode(n) for n in _git(repo, "ls-files", "-z").split(b"\0") if n]
+        targets = [(n, repo / n) for n in names]
+
+    lines: list[AddedLine] = []
+    scanned = binary = 0
+    for label, path in targets:
+        if path.is_symlink():
+            data = os.fsencode(os.readlink(path))
+        elif path.is_file():
+            data = path.read_bytes()
+        else:
+            continue  # tracked but missing from the worktree, or a submodule
+        scanned += 1
+        if b"\0" in data[:_BINARY_PROBE_BYTES]:
+            binary += 1
+            continue
+        text = data.decode("utf-8", errors="replace")
+        lines.extend(AddedLine(label, n, line.removesuffix("\r")) for n, line in enumerate(text.split("\n"), start=1))
+
+    hits = scan_lines(lines, rules)
+    code = _report(hits)
+    _err(f"leak-guard: scanned {scanned} files ({binary} binary skipped): {len(hits)} hits")
+    return code
+
+
+def _hooks_state(repo_root: Path) -> str:
+    result = subprocess.run(
+        ["git", "config", "--get", "core.hooksPath"], cwd=repo_root, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False
+    )
+    if result.returncode == 1:
+        return "hooks: not enabled (core.hooksPath is unset; run bootstrap.py)"
+    if result.returncode != 0:
+        raise GitError(f"`git config --get core.hooksPath` failed (exit {result.returncode}): {result.stderr.strip()}")
+    value = result.stdout.strip()
+    if Path(repo_root, value).resolve() == (repo_root / "githooks").resolve():
+        return f"hooks: enabled (core.hooksPath={value})"
+    return f"hooks: not enabled (core.hooksPath={value})"
+
+
+def _describe_denylist(path: Path, source: str) -> str:
+    try:
+        return f"{len(_read_denylist(path, source))} rules"
+    except FileNotFoundError:
+        return "not found"
+
+
+def _status() -> int:
+    try:
+        print(_hooks_state(repo_toplevel(Path.cwd())))
+    except GitError:
+        print("hooks: not in a git repository")
+    shared = GUARD_ROOT / SHARED_DENYLIST
+    personal = default_personal_denylist()
+    print(f"built-in rules: {len(BUILTIN_RULES)}")
+    print(f"shared denylist: {shared} ({_describe_denylist(shared, SHARED_DENYLIST)})")
+    print(f"personal denylist: {personal} ({_describe_denylist(personal, str(personal))})")
+    for warning in load_rules(GUARD_ROOT, personal)[1]:
+        _err(f"warning: {warning}")
+    return 0
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="leak-guard",
+        description="Block commits and pushes that add secrets, home paths, or denylisted names.",
+        epilog=f"{BYPASS}\nPersonal denylist: $XDG_CONFIG_HOME/dotfiles/commit-denylist (untracked).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    hook = sub.add_parser("hook", help="run as a git hook (called by githooks/*)")
+    hooks = hook.add_subparsers(dest="hook", required=True)
+    hooks.add_parser("pre-commit", help="scan staged changes")
+    msg = hooks.add_parser("commit-msg", help="scan the commit message being written")
+    msg.add_argument("file")
+    push = hooks.add_parser("pre-push", help="scan outgoing commits (refs on stdin)")
+    push.add_argument("remote")
+    push.add_argument("url", nargs="?")
+    scan = sub.add_parser("scan", help="scan whole files (default: every tracked file)")
+    scan.add_argument("paths", nargs="*", metavar="PATH")
+    sub.add_parser("status", help="show whether the hooks are enabled and which denylists are loaded")
+    return parser
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    if args.command == "status":
+        return _status()
+    rules, warnings = load_rules(GUARD_ROOT, default_personal_denylist())
+    for warning in warnings:
+        _err(f"warning: {warning}")
+    if args.command == "scan":
+        return _scan(args.paths, rules)
+    if args.hook == "commit-msg":
+        text = Path(args.file).read_bytes().decode("utf-8", errors="replace")
+        return _report(scan_lines(message_lines(text, "commit-msg"), rules))
+    repo = repo_toplevel(Path.cwd())
+    if args.hook == "pre-commit":
+        return _report(scan_lines(staged_added_lines(repo), rules) + staged_sentinel_hits(repo))
+    return _report(scan_lines(pushed_added_lines(repo, sys.stdin), rules))
+
+
+def main(argv: list[str]) -> int:
+    """Runs the leak-guard CLI; any failure blocks (exit 1) and names the bypass."""
+    args = _parser().parse_args(argv)
+    try:
+        return _dispatch(args)
+    except DenylistError as e:
+        _err(f"leak-guard: bad denylist entry: {e}")
+    except DiffParseError as e:
+        _err(f"leak-guard: could not parse git output, blocking to be safe: {e}")
+    except Exception as e:
+        _err(f"leak-guard: internal error, blocking to be safe: {type(e).__name__}: {e}")
+    _err(BYPASS)
+    return 1
