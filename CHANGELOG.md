@@ -15,6 +15,7 @@ Entry format:
 ```
 
 ## 2026-10-30
+- **Added** a git leak guard (`githooks/`, `bin/leak-guard`) that blocks commits and pushes adding secrets, home paths or denylisted terms. Re-run `bootstrap.py` to enable it. Add private terms to `~/.config/dotfiles/commit-denylist`, which bootstrap creates as a template.
 - **Fixed** duplicate `PATH` entries after shell startup (system and per-machine rc files re-adding directories). zsh now keeps `PATH` unique via `typeset -U` in `.zshenv`; bash drops duplicates at the end of `.bashrc`. Open a new shell; no other action needed.
 - **Changed** `~/.gitconfig` from a symlink to a local stub that includes the repo file. `~/.my_gitconfig` is folded into it. Re-run `bootstrap.py` right after pulling. A machine that receives the new stub by file sync needs no action if its `~/.my_gitconfig` matches the one folded in; otherwise re-run `bootstrap.py` there so it folds in its own. Tools may have written machine-specific settings into the repo `.gitconfig` through the old symlink: first check `git diff .gitconfig` and copy anything you want to keep into `~/.gitconfig`, then run `git checkout -- .gitconfig` to drop those sections from the repo copy.
 - **Added** `bin/dotfiles-cleanup`, which removes `~/.my_gitconfig` once it's folded in. It is opt-in and asks before removing anything.

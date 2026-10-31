@@ -78,6 +78,7 @@ Supports **zsh** (primary) and **bash**. Shared vendor-neutral modules live in `
 - **`shell_profile/`** — Vendor-neutral modules shared by bash and zsh: `paths.sh`, `env.sh`, `functions.sh`, `aliases.sh`, `xdg.sh`
 - **`zsh_files/`** — Zsh-only config (symlinked to `~/.zsh/`): keybindings, zsh functions
 - **`bin/`** — Custom scripts on `$PATH` via `shell_profile/paths.sh`
+- **`githooks/`** — Git hooks (pre-commit, commit-msg, pre-push) that run the leak guard; bootstrap enables them via `core.hooksPath`. Also holds the shared `denylist`.
 - **`settings/`** — Editor/tool configs (nvim, VSCode, Ghostty, Wezterm, clang-format)
 - **`_pydotlib/`** — Python utility library for repo scripts (top-level `bootstrap.py`, `lint_all.py`, `run_tests.py`, and `tools/`). `bin/` scripts may import it freely (see *`bin/` script policy* below).
 - **`.vim/`** — Vim configs (colorschemes, ftplugins, spell files, native packages)
@@ -180,6 +181,18 @@ Rules for `tests/docker/`:
   automatically via `discover_flavors()`. Match the existing
   Dockerfiles' shape (install `git python3`, create `testuser`,
   `USER testuser`, `WORKDIR /home/testuser`).
+
+### Leak guard
+
+This repo is public, so git hooks block leaks before they leave the machine. `_pydotlib/leak_guard.py` holds the logic; `githooks/` wraps it.
+
+- **Blocks:** added lines and commit messages that match a secret pattern, a `/home/<user>` or `/Users/<user>` path, or a denylist entry. Pre-push rescans every outgoing commit, annotated tag message and tagged blob. Pre-commit also rejects lines below the end-of-config sentinel in the shell rc files.
+- **Shared denylist:** `githooks/denylist`, tracked. It may only hold widely public terms (such as public employer domains), never private ones.
+- **Personal denylist:** `$XDG_CONFIG_HOME/dotfiles/commit-denylist` (usually `~/.config/dotfiles/commit-denylist`), untracked and per machine. Bootstrap writes a commented template. A missing file is only a warning.
+- **Fail closed:** a parse error, a malformed denylist entry or a crash blocks and names `--no-verify`.
+- **Bypass:** append `leak-guard: allow` to a line to exempt it. Use `--no-verify` for a deliberate exception.
+- **Commands:** `leak-guard scan [PATH...]` scans whole files (default: every tracked file). `leak-guard status` shows whether the hooks are on and which denylists loaded.
+- **Enabling:** bootstrap sets `core.hooksPath=githooks` in this repo and leaves any other existing value alone. Re-run it on each machine.
 
 ### Migration / backwards-compat policy
 

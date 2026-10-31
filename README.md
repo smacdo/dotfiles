@@ -53,6 +53,8 @@ git clone git@github.com:smacdo/dotfiles.git ~/.dotfiles
 cd ~/.dotfiles && ./bootstrap.py
 ```	
 
+Bootstrap also enables git hooks (the leak guard) that block commits and pushes containing secrets or denylisted terms. Add your own private terms to `~/.config/dotfiles/commit-denylist`, which bootstrap creates as a template.
+
 Restart or reload your shell. This step varies depending on the shell you are
 using, for example on bash you should run `source ~/.bashrc` and on zsh you want
 to run `source ~/.zshrc`.
