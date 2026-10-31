@@ -3,7 +3,7 @@
 import unittest
 
 from _pydotlib import leak_guard as lg
-from _pydotlib.leak_guard import AddedLine, DenylistError
+from _pydotlib.leak_guard import AddedLine, DenylistError, DiffParseError
 
 
 def scan_one(text: str, path: str = "a.txt", rules=None) -> list[lg.Hit]:
@@ -53,6 +53,18 @@ class TestBuiltinRules(unittest.TestCase):
         hits = scan_one("/home/testuser/a /home/" + "alice/b")
         self.assertEqual([h.rule for h in hits], ["home-path"])
 
+    def test_pgp_private_key(self) -> None:
+        self.assertEqual(
+            [h.rule for h in scan_one("-----BEGIN " + "PGP PRIVATE KEY BLOCK-----")],
+            ["private-key"],
+        )
+
+    def test_home_path_without_trailing_slash(self) -> None:
+        for line in ("export HOME=/home/" + "alice", '"/Users/' + 'alice"', "PATH=/home/" + "alice:/bin"):
+            self.assertEqual([h.rule for h in scan_one(line)], ["home-path"], line)
+        for line in ("/home/testuser", "/home/user", "/home/me/x", "/home/example/x", "/home/u/x"):
+            self.assertEqual(scan_one(line), [], line)
+
     def test_hint_present(self) -> None:
         for r in lg.BUILTIN_RULES:
             self.assertTrue(r.hint)
@@ -78,6 +90,17 @@ class TestParseDenylist(unittest.TestCase):
         rules = lg.parse_denylist("re:corp-host[0-9]+\n", "dl")
         self.assertEqual(len(scan_one("CORP-HOST42", rules=rules)), 1)
         self.assertEqual(scan_one("corp-host", rules=rules), [])
+
+    def test_empty_matching_regex_rejected(self) -> None:
+        for bad in ("re:", "re:a*", "re:.*", "re:|x", "re:^"):
+            with self.assertRaises(DenylistError, msg=bad) as cm:
+                lg.parse_denylist("ok\n" + bad + "\n", "dl")
+            self.assertIn("dl:2", str(cm.exception))
+        lg.parse_denylist("re:.\nre:\\b\n", "dl")
+
+    def test_hint(self) -> None:
+        rule = lg.parse_denylist("x\n", "dl")[0]
+        self.assertEqual(rule.hint, "move it to a local override, or edit the denylist if it's a false positive")
 
     def test_malformed_regex(self) -> None:
         with self.assertRaises(DenylistError) as cm:
@@ -153,6 +176,38 @@ class TestParseAddedLines(unittest.TestCase):
         )
         got = [(a.path, a.line, a.text) for a in lg.parse_added_lines(text)]
         self.assertEqual(got, [("f", 1, "real")])
+
+    def test_unicode_line_separators_do_not_end_hunk(self) -> None:
+        for sep in ("\x0c", "\u2028", "\x85", "\x1c"):
+            text = f"diff --git a/f b/f\n+++ b/f\n@@ -0,0 +1,3 @@\n+x{sep}y\n+second\n+third\n"
+            got = [(a.line, a.text) for a in lg.parse_added_lines(text)]
+            self.assertEqual(got, [(1, f"x{sep}y"), (2, "second"), (3, "third")])
+
+    def test_crlf_stripped(self) -> None:
+        text = "diff --git a/f b/f\r\n+++ b/f\r\n@@ -0,0 +1 @@\r\n+hi\r\n"
+        self.assertEqual([a.text for a in lg.parse_added_lines(text)], ["hi"])
+
+    def test_quoted_non_ascii_path(self) -> None:
+        text = 'diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"\n+++ "b/caf\\303\\251.txt"\n@@ -0,0 +1 @@\n+x\n'
+        self.assertEqual([(a.path, a.text) for a in lg.parse_added_lines(text)], [("caf\u00e9.txt", "x")])
+
+    def test_quoted_escapes(self) -> None:
+        text = 'diff --git a/x b/x\n+++ "b/a\\"b\\\\c\\td.txt"\n@@ -0,0 +1 @@\n+x\n'
+        self.assertEqual([a.path for a in lg.parse_added_lines(text)], ['a"b\\c\td.txt'])
+
+    def test_path_with_space_and_trailing_tab(self) -> None:
+        text = "diff --git a/sp ace.txt b/sp ace.txt\n+++ b/sp ace.txt\t\n@@ -0,0 +1 @@\n+x\n"
+        self.assertEqual([a.path for a in lg.parse_added_lines(text)], ["sp ace.txt"])
+
+    def test_unparseable_header_fails_closed(self) -> None:
+        text = "diff --git a/f b/f\n+++ weird/f\n@@ -0,0 +1 @@\n+x\n"
+        with self.assertRaises(DiffParseError) as cm:
+            lg.parse_added_lines(text)
+        self.assertIn("weird/f", str(cm.exception))
+
+    def test_deletion_only_unparseable_ok(self) -> None:
+        text = "diff --git a/f b/f\n+++ weird/f\n@@ -1 +0,0 @@\n-x\n"
+        self.assertEqual(lg.parse_added_lines(text), [])
 
     def test_plusplus_content_line(self) -> None:
         text = "diff --git a/f b/f\n+++ b/f\n@@ -0,0 +1,2 @@\n+++ x\n+y\n"
