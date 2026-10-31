@@ -15,6 +15,7 @@ from pathlib import Path
 from _pydotlib.bootstrap import (
     configure_claude_code,
     configure_codex,
+    configure_leak_guard,
     configure_vcs_author,
     configure_weather_location,
     create_dirs,
@@ -177,6 +178,11 @@ def main() -> int:
             email=args.git_email,
             dry_run=args.dry_run,
         )
+    configure_leak_guard(
+        dotfiles_root,
+        xdg_config_dir() / "dotfiles" / "commit-denylist",
+        dry_run=args.dry_run,
+    )
     configure_weather_location(
         location_path=WEATHER_LOCATION_PATH,
         location=args.weather_location,

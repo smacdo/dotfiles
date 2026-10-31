@@ -308,6 +308,7 @@ def build_native_checks(home: str, dotfiles: str, *, platform: str) -> list[Chec
         check_dir_exists(f"{xdg_state}/vim/tmp"),
         check_command_succeeds(["git", "config", "user.name"]),
         check_command_succeeds(["git", "config", "user.email"]),
+        check_file_contains(f"{home}/.config/dotfiles/commit-denylist", "leak-guard"),
         check_command_silent(
             ["env", "DOTFILE_CI_TEST_MODE=1", "bash", "-lc", "true"]
         ),
@@ -392,6 +393,7 @@ BOOTSTRAP_CHECKS: list[Check] = [
     check_command_succeeds(["test", "-f", f"{_HOME}/.my_gitconfig"]),
     # --weather-location 'Seattle' → file written
     check_file_contains(f"{_HOME}/.config/dotfiles/weather_location", "Seattle"),
+    check_file_contains(f"{_HOME}/.config/dotfiles/commit-denylist", "leak-guard"),
     # ... and the file propagates to $WEATHER_LOCATION via shell init.
     check_command_output_matches(["bash", "-lc", "echo $WEATHER_LOCATION"], "Seattle"),
     # XDG per-machine overrides are loaded by the full interactive config path.

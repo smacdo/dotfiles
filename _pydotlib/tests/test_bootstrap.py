@@ -1,5 +1,6 @@
 import importlib
 import json
+import logging
 import os
 import ssl
 import stat
@@ -26,6 +27,7 @@ from _pydotlib.bootstrap import (
     CLAUDE_TMUX_STATE_HOOKS,
     CLAUDE_TMUX_STATE_MARKER,
     CODEX_STATUS_LINE,
+    DENYLIST_TEMPLATE,
     _ConfigMergeError,
     _ConfigWriteError,
     LEGACY_MARKER_PREFIX,
@@ -44,6 +46,7 @@ from _pydotlib.bootstrap import (
     _validate_stub,
     configure_claude_code,
     configure_codex,
+    configure_leak_guard,
     configure_vcs_author,
     configure_weather_location,
     create_backup_filename,
@@ -2352,6 +2355,125 @@ class TestInstallGitconfigStub(unittest.TestCase):
             self.assertIs(self._run(), StubResult.READY)
         self.assertEqual(self.stub.read_text(), self.rendered)
         self.assertFalse(any("is no longer used" in line for line in logs.output))
+
+
+class TestConfigureLeakGuard(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        self.denylist = self.tmp / "xdg" / "dotfiles" / "commit-denylist"
+        self.env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(self.home),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+        }
+
+    def _git(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(self.repo), *args],
+            env=self.env, capture_output=True, text=True, check=False,
+        )
+
+    def _init_repo(self) -> None:
+        self.assertEqual(self._git("init", "-q").returncode, 0)
+        self._git("config", "--local", "user.name", "T")
+        self._git("config", "--local", "user.email", "t@example.com")
+
+    def _hooks_path(self) -> str:
+        return self._git("config", "--local", "--get", "core.hooksPath").stdout.strip()
+
+    def _run(self, dry_run: bool = False) -> None:
+        with patch.dict(os.environ, self.env, clear=True):
+            configure_leak_guard(self.repo, self.denylist, dry_run=dry_run)
+
+    def test_sets_hooks_path_when_unset(self) -> None:
+        self._init_repo()
+        self._run()
+        self.assertEqual(self._hooks_path(), "githooks")
+
+    def test_idempotent(self) -> None:
+        self._init_repo()
+        self._run()
+        with self.assertLogs(level="WARNING") as cm:
+            logging.warning("sentinel")
+            self._run()
+        self.assertEqual(len(cm.records), 1)
+        self.assertEqual(self._hooks_path(), "githooks")
+
+    def test_foreign_value_left_alone_and_warned(self) -> None:
+        self._init_repo()
+        self._git("config", "--local", "core.hooksPath", ".husky")
+        with self.assertLogs(level="WARNING") as cm:
+            self._run()
+        self.assertEqual(self._hooks_path(), ".husky")
+        self.assertIn(".husky", "\n".join(r.getMessage() for r in cm.records))
+
+    def test_no_git_dir_still_writes_template(self) -> None:
+        with self.assertNoLogs(level="ERROR"):
+            self._run()
+        self.assertEqual(self.denylist.read_text(), DENYLIST_TEMPLATE)
+
+    def test_gitfile_is_detected(self) -> None:
+        self._init_repo()
+        wt = self.tmp / "wt"
+        wt.mkdir()
+        (wt / ".git").write_text(f"gitdir: {self.repo / '.git'}\n")
+        self.assertTrue((wt / ".git").is_file())
+        with patch.dict(os.environ, self.env, clear=True):
+            configure_leak_guard(wt, self.denylist)
+        out = subprocess.run(
+            ["git", "-C", str(wt), "config", "--local", "--get", "core.hooksPath"],
+            env=self.env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(out.stdout.strip(), "githooks")
+
+    def test_git_failure_warns_once_and_template_still_written(self) -> None:
+        (self.repo / ".git").mkdir()
+        failed = subprocess.CompletedProcess([], 128, "", "fatal: dubious ownership")
+        with patch("_pydotlib.bootstrap.subprocess.run", return_value=failed):
+            with self.assertLogs(level="WARNING") as cm:
+                configure_leak_guard(self.repo, self.denylist)
+        self.assertEqual(len(cm.records), 1)
+        self.assertTrue(self.denylist.exists())
+
+    def test_git_oserror_warns_and_continues(self) -> None:
+        (self.repo / ".git").mkdir()
+        with patch("_pydotlib.bootstrap.subprocess.run", side_effect=OSError("no git")):
+            with self.assertLogs(level="WARNING") as cm:
+                configure_leak_guard(self.repo, self.denylist)
+        self.assertEqual(len(cm.records), 1)
+        self.assertTrue(self.denylist.exists())
+
+    def test_existing_template_is_never_overwritten(self) -> None:
+        self.denylist.parent.mkdir(parents=True)
+        self.denylist.write_bytes(b"secret-word\n")
+        self._run()
+        self.assertEqual(self.denylist.read_bytes(), b"secret-word\n")
+
+    def test_dry_run_writes_and_changes_nothing(self) -> None:
+        self._init_repo()
+        self._run(dry_run=True)
+        self.assertEqual(self._hooks_path(), "")
+        self.assertFalse(self.denylist.exists())
+        self.assertFalse(self.denylist.parent.exists())
+
+    def test_template_content(self) -> None:
+        for needle in ("leak-guard", "re:", "--no-verify", "leak-guard scan", "[#]",
+                       "example-codename", "re:corp-host[0-9]+"):
+            self.assertIn(needle, DENYLIST_TEMPLATE)
+        for line in DENYLIST_TEMPLATE.splitlines():
+            if "example-codename" in line or "corp-host" in line:
+                self.assertTrue(line.startswith("#"), line)
+
+    def test_template_parses_to_zero_rules(self) -> None:
+        from _pydotlib.leak_guard import parse_denylist
+        self.assertEqual(parse_denylist(DENYLIST_TEMPLATE, "t"), [])
 
 
 class TestBootstrapMain(unittest.TestCase):

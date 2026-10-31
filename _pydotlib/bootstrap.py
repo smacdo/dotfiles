@@ -576,6 +576,101 @@ def configure_weather_location(
     logging.info(f"Wrote weather location {new_value!r} to {location_path}")
 
 
+DENYLIST_TEMPLATE = """\
+# Personal commit denylist for the leak-guard (see `leak-guard --help`).
+#
+# Purpose: this dotfiles repo is public. Anything listed here is a word or
+# pattern that must never appear in it (employer or project codenames,
+# internal hostnames, and so on).
+#
+# This file is untracked and per-machine. Bootstrap creates it once and never
+# overwrites it, so it is safe to edit. It is not part of the repo.
+#
+# Every match blocks commits and pushes in the dotfiles repo.
+#
+# Format, one entry per line:
+#   word        a literal, case-insensitive substring
+#   re:PATTERN  a case-insensitive regular expression
+#   # text      a comment; a " #" followed by text also ends an entry, so
+#               inside a re: pattern write [#] to match a literal "#"
+#
+# Generic examples (uncomment and replace with your own):
+# example-codename
+# re:corp-host[0-9]+
+#
+# Test an entry against a file with: leak-guard scan <file>
+# For a deliberate exception, commit or push with --no-verify.
+"""
+
+
+def _git_local_config(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(repo_root), "config", "--local", *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _enable_leak_guard_hooks(repo_root: Path, dry_run: bool) -> None:
+    dry_text = "[DRY RUN] " if dry_run else ""
+    try:
+        current = _git_local_config(repo_root, "--get", "core.hooksPath")
+        if current.returncode == 0:
+            value = current.stdout.strip()
+            if value == "githooks":
+                logging.debug(f"{dry_text}Leak guard hooks already enabled")
+            else:
+                logging.warning(
+                    f"core.hooksPath is already {value!r}; leaving it, so the leak guard hooks are not enabled"
+                )
+            return
+        if current.returncode != 1:
+            logging.warning(f"Could not enable leak guard hooks: {current.stderr.strip() or 'git failed'}")
+            return
+        if dry_run:
+            logging.info(f"{dry_text}Would set core.hooksPath=githooks in {repo_root}")
+            return
+        result = _git_local_config(repo_root, "core.hooksPath", "githooks")
+        if result.returncode != 0:
+            logging.warning(f"Could not enable leak guard hooks: {result.stderr.strip() or 'git failed'}")
+            return
+        logging.info(f"Enabled leak guard hooks (core.hooksPath=githooks) in {repo_root}")
+    except OSError as e:
+        logging.warning(f"Could not enable leak guard hooks: {e}")
+
+
+def configure_leak_guard(repo_root: Path, denylist_path: Path, dry_run: bool = False) -> None:
+    """Enable the repo's leak-guard git hooks and seed the personal denylist template.
+
+    Never raises: environment problems (no `.git`, read-only checkout, git
+    refusing the repo) log one warning and bootstrap continues.
+    """
+    dry_text = "[DRY RUN] " if dry_run else ""
+
+    if (repo_root / ".git").exists():
+        _enable_leak_guard_hooks(repo_root, dry_run)
+    else:
+        logging.debug(f"{dry_text}{repo_root} has no .git; skipping leak guard hooks")
+
+    if denylist_path.exists():
+        logging.debug(f"{dry_text}Denylist already exists at {denylist_path}")
+        return
+    if dry_run:
+        logging.info(f"{dry_text}Would write denylist template to {denylist_path}")
+        return
+    try:
+        denylist_path.parent.mkdir(parents=True, exist_ok=True)
+        with denylist_path.open("x") as f:
+            f.write(DENYLIST_TEMPLATE)
+    except FileExistsError:
+        return
+    except OSError as e:
+        logging.warning(f"Could not write denylist template to {denylist_path}: {e}")
+        return
+    logging.info(f"Wrote denylist template to {denylist_path}")
+
+
 def initialize_vim_plugin_manager(dry_run: bool) -> None:
     """
     Initializes the vim-plug plugin manager for neovim, if it is installed.

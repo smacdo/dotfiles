@@ -444,3 +444,23 @@ class NativeChecksSmokeTests(unittest.TestCase):
             for check in build_native_checks("/home/u", "/home/u/.dotfiles", platform=platform):
                 result = check(exec_fn)
                 self.assertIsInstance(result, CheckResult)
+
+
+class LeakGuardDenylistCheckTests(unittest.TestCase):
+    def _find(self, checks, path):
+        probe = MagicMock(return_value=_completed(0, stdout="leak-guard"))
+        found = [c for c in checks if path in c(probe).name and "leak-guard" in c(probe).name]
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+    def _assert_check(self, check):
+        self.assertTrue(check(MagicMock(return_value=_completed(0, stdout="# leak-guard\n"))).passed)
+        self.assertFalse(check(MagicMock(return_value=_completed(0, stdout="nothing here\n"))).passed)
+
+    def test_registered_in_bootstrap_checks(self):
+        self._assert_check(self._find(BOOTSTRAP_CHECKS, "/home/testuser/.config/dotfiles/commit-denylist"))
+
+    def test_registered_in_native_checks(self):
+        for platform in ("linux", "darwin"):
+            checks = build_native_checks("/h", "/h/.dotfiles", platform=platform)
+            self._assert_check(self._find(checks, "/h/.config/dotfiles/commit-denylist"))
