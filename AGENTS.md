@@ -190,7 +190,7 @@ This repo is public, so git hooks block leaks before they leave the machine. `_p
 - **Shared denylist:** `githooks/denylist`, tracked. It may only hold widely public terms (such as public employer domains), never private ones.
 - **Personal denylist:** `$XDG_CONFIG_HOME/dotfiles/commit-denylist` (usually `~/.config/dotfiles/commit-denylist`), untracked and per machine. Bootstrap writes a commented template. A missing file is only a warning.
 - **Fail closed:** a parse error, a malformed denylist entry or a crash blocks and names `--no-verify`.
-- **Bypass:** append `leak-guard: allow` to a line to exempt it. Use `--no-verify` for a deliberate exception.
+- **Bypass:** append `leak-guard: allow` to a line to exempt it from the pattern and denylist rules (not the end-of-config sentinel check). Use `--no-verify` for a deliberate exception.
 - **Commands:** `leak-guard scan [PATH...]` scans whole files (default: every tracked file). `leak-guard status` shows whether the hooks are on and which denylists loaded.
 - **Enabling:** bootstrap sets `core.hooksPath=githooks` in this repo and leaves any other existing value alone. Re-run it on each machine.
 
