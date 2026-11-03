@@ -612,6 +612,15 @@ class TestFileNames(GitRepoCase):
         self.assert_blocked(self.push(head, remote_sha=base), f"zorblax-notes.txt:(file name): {self.rule}")
         self.assert_blocked(self.push(head), f"zorblax-notes.txt:(file name): {self.rule}")
 
+    def test_gitlink_name_blocks_with_ignore_submodules_all(self) -> None:
+        self.git("config", "--local", "diff.ignoreSubmodules", "all")
+        base = self.commit("a.txt", "clean\n")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{base},zorblax-link")
+        self.assert_blocked(self.run_cli("hook", "pre-commit"), f"zorblax-link:(file name): {self.rule}")
+        self.git("commit", "-q", "--no-verify", "-m", "link")
+        head = self.git("rev-parse", "HEAD")
+        self.assert_blocked(self.push(head, remote_sha=base), f"zorblax-link:(file name): {self.rule}")
+
     def test_renamed_into_codename_path_blocks_pre_push(self) -> None:
         self.git("config", "--local", "diff.renames", "true")
         base = self.commit("tool.sh", "echo hi\n")

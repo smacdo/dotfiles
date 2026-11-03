@@ -214,7 +214,8 @@ _MAX_TEXT = 160
 _BINARY_PROBE_BYTES = 8192
 _SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # Pinned so user config (diff.noprefix, diff.mnemonicPrefix, diff.renames, diff.interHunkContext,
-# textconv, external diff tools, color) can't change the format parse_added_lines reads.
+# diff.ignoreSubmodules, textconv, external diff tools, color) can't change what git reports or the
+# format parse_added_lines reads.
 _DIFF_FLAGS = (
     "-U0",
     "--inter-hunk-context=0",
@@ -225,6 +226,7 @@ _DIFF_FLAGS = (
     "--no-renames",
     "--no-relative",
     "--submodule=short",
+    "--ignore-submodules=none",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 )
