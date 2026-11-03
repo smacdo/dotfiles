@@ -259,9 +259,14 @@ class TestScanLines(unittest.TestCase):
         self.assertEqual(scan_one(f"{tok} # {lg.ALLOW_MARKER}"), [])
 
     def test_path_allowlist(self) -> None:
+        shared = lg.parse_denylist("example-codename\n", lg.SHARED_DENYLIST)
+        personal = lg.parse_denylist("example-codename\n", "/x/personal")
         tok = "gh" + "p_" + "a" * 36
-        for p in lg.PATH_ALLOWLIST:
-            self.assertEqual(scan_one(tok, path=p), [])
+        self.assertEqual(scan_one("example-codename", path=lg.SHARED_DENYLIST, rules=shared), [])
+        self.assertEqual([h.rule for h in scan_one("example-codename", path=lg.SHARED_DENYLIST, rules=personal)], ["denylist:/x/personal:1"])
+        self.assertEqual([h.rule for h in scan_one(tok, path=lg.SHARED_DENYLIST)], ["github-token"])
+        self.assertEqual(len(scan_one("example-codename", path="_pydotlib/tests/test_leak_guard.py", rules=shared)), 1)
+        self.assertEqual(len(scan_one("example-codename", path="other.txt", rules=shared)), 1)
 
     def test_multiple_rules_one_line(self) -> None:
         line = "AKI" + "A" + "B" * 16 + " /home/" + "alice/x"
@@ -645,6 +650,32 @@ class TestRuleLoading(GitRepoCase):
         path = self.personal("example-codename\n")
         self.stage("a.txt", "the EXAMPLE-CODENAME project\n")
         self.assert_blocked(self.run_cli("hook", "pre-commit"), f"a.txt:1: [denylist:{path}:1]")
+
+    def test_personal_term_in_guard_files_blocks(self) -> None:
+        path = self.personal("example-codename\n")
+        for rel in ("githooks/denylist", "_pydotlib/tests/test_leak_guard.py"):
+            with self.subTest(rel=rel):
+                self.git("reset", "-q")
+                self.stage(rel, "example-codename\n")
+                self.assert_blocked(self.run_cli("hook", "pre-commit"), f"{rel}:1: [denylist:{path}:1]")
+
+    def test_home_path_in_shared_denylist_blocks(self) -> None:
+        self.stage("githooks/denylist", f"{BAD_HOME}\n")
+        self.assert_blocked(self.run_cli("hook", "pre-commit"), "githooks/denylist:1: [home-path]")
+
+    def test_shared_terms_in_shared_denylist_pass(self) -> None:
+        self.stage("githooks/denylist", f"{SHARED_TERM}\n")
+        self.assert_passed(self.run_cli("hook", "pre-commit"))
+        self.stage("other.txt", f"{SHARED_TERM}\n")
+        self.assert_blocked(self.run_cli("hook", "pre-commit"), "other.txt:1: [denylist:githooks/denylist:")
+
+    def test_guard_files_scan_clean(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(LEAK_GUARD), "scan", "githooks/denylist", "_pydotlib/tests/test_leak_guard.py"],
+            cwd=ROOT, env=self.env, capture_output=True, text=True,
+        )
+        self.assert_passed(result)
+        self.assertIn("scanned 2 files (0 binary skipped): 0 hits", result.stderr)
 
     def test_malformed_personal_fails_closed(self) -> None:
         path = self.personal("ok\nre:(\n")

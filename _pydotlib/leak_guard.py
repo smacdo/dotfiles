@@ -9,15 +9,19 @@ import re
 import secrets
 import subprocess
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 
 from _pydotlib.sentinel import END_OF_CONFIG_FILES, lines_after_sentinel
 from _pydotlib.xdg import xdg_config_dir
 
 ALLOW_MARKER = "leak-guard: allow"
-PATH_ALLOWLIST: frozenset[str] = frozenset({"_pydotlib/tests/test_leak_guard.py", "githooks/denylist"})
+SHARED_DENYLIST = "githooks/denylist"
+# Path -> the one rule source that doesn't apply to it: the shared denylist can't match itself,
+# but every other rule still covers it.
+PATH_ALLOWLIST: Mapping[str, str] = MappingProxyType({SHARED_DENYLIST: SHARED_DENYLIST})
 HOME_NAME_ALLOWLIST: frozenset[str] = frozenset({"testuser", "user", "username", "runner", "Shared", "linuxbrew", "me", "example", "u"})
 
 _SECRET_HINT = "remove the secret and rotate it"
@@ -31,6 +35,8 @@ class Rule:
     hint: str
     # Matches whose first capture group is in this set are ignored.
     allowed_captures: frozenset[str] = field(default_factory=frozenset)
+    # The denylist a rule came from; empty for built-in rules.
+    source: str = ""
 
 
 @dataclass(frozen=True)
@@ -77,7 +83,8 @@ def parse_denylist(text: str, source: str) -> list[Rule]:
             raise DenylistError(f"{source}:{lineno}: invalid regex {body!r}: {e}") from e
         if pattern.search("") is not None:
             raise DenylistError(f"{source}:{lineno}: pattern matches the empty string, so it would flag every line")
-        rules.append(Rule(f"denylist:{source}:{lineno}", pattern, "move it to a local override, or edit the denylist if it's a false positive"))
+        hint = "move it to a local override, or edit the denylist if it's a false positive"
+        rules.append(Rule(f"denylist:{source}:{lineno}", pattern, hint, source=source))
     return rules
 
 
@@ -178,12 +185,14 @@ def _rule_matches(rule: Rule, text: str) -> bool:
 
 
 def scan_lines(lines: Iterable[AddedLine], rules: Sequence[Rule]) -> list[Hit]:
-    """Returns one Hit per matching rule per added line, skipping allowlisted paths and marked lines."""
+    """Returns one Hit per matching rule per added line, skipping marked lines and PATH_ALLOWLIST pairs."""
     hits: list[Hit] = []
     for added in lines:
-        if added.path in PATH_ALLOWLIST or ALLOW_MARKER in added.text:
+        if ALLOW_MARKER in added.text:
             continue
-        hits.extend(Hit(added.path, added.line, r.name, added.text, r.hint) for r in rules if _rule_matches(r, added.text))
+        exempt = PATH_ALLOWLIST.get(added.path)
+        applicable = (r for r in rules if not (exempt and r.source == exempt))
+        hits.extend(Hit(added.path, added.line, r.name, added.text, r.hint) for r in applicable if _rule_matches(r, added.text))
     return hits
 
 
@@ -191,7 +200,6 @@ def scan_lines(lines: Iterable[AddedLine], rules: Sequence[Rule]) -> list[Hit]:
 # and the shared denylist live) and the repo being scanned (`repo_root`, the caller's checkout).
 
 GUARD_ROOT = Path(__file__).resolve().parent.parent
-SHARED_DENYLIST = "githooks/denylist"
 SCISSORS_BODY = " ------------------------ >8 ------------------------"
 BYPASS = "bypass (deliberate exceptions only): git commit --no-verify / git push --no-verify"
 SENTINEL_RULE = "end-of-config-sentinel"
