@@ -422,7 +422,7 @@ class TestPreCommit(GitRepoCase):
         self.assert_blocked(self.run_cli("hook", "pre-commit"), "notes.txt:2: [home-path] see ", "fix: ", BYPASS)
 
     def test_clean_change_passes_silently(self) -> None:
-        self.personal("# nothing private yet\n")
+        self.personal("example-codename\n")
         self.stage("notes.txt", "hello\n")
         result = self.run_cli("hook", "pre-commit")
         self.assert_passed(result)
@@ -743,6 +743,13 @@ class TestRuleLoading(GitRepoCase):
         rules, warnings = lg.load_rules(ROOT, missing)
         self.assertGreater(len(rules), len(lg.BUILTIN_RULES))
         self.assertEqual(warnings, [f"personal denylist not found at {missing}; run bootstrap.py to create it"])
+
+    def test_load_rules_empty_personal_warns(self) -> None:
+        personal = self.tmp / "personal"
+        personal.write_text("# nothing private yet\n\n")
+        rules, warnings = lg.load_rules(ROOT, personal)
+        self.assertGreater(len(rules), len(lg.BUILTIN_RULES))
+        self.assertEqual(warnings, [f"personal denylist {personal} has no entries; add private terms to protect them"])
 
     def test_default_personal_denylist_uses_xdg(self) -> None:
         xdg = self.tmp / "xdg"

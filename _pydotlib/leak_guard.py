@@ -272,9 +272,13 @@ def load_rules(guard_root: Path, personal_path: Path) -> tuple[list[Rule], list[
     except FileNotFoundError:
         warnings.append(f"shared denylist not found at {shared}")
     try:
-        rules += _read_denylist(personal_path, str(personal_path))
+        personal = _read_denylist(personal_path, str(personal_path))
     except FileNotFoundError:
         warnings.append(f"personal denylist not found at {personal_path}; run bootstrap.py to create it")
+    else:
+        if not personal:
+            warnings.append(f"personal denylist {personal_path} has no entries; add private terms to protect them")
+        rules += personal
     return rules, warnings
 
 
