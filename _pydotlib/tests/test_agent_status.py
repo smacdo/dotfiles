@@ -19,8 +19,8 @@ class FormatDisplayPathTests(unittest.TestCase):
 
     def test_similar_prefix_is_not_home(self):
         self.assertEqual(
-            agent_status.format_display_path("/home/meanwhile", home="/home/me"),
-            "/home/meanwhile",
+            agent_status.format_display_path("/home/username", home="/home/user"),
+            "/home/username",
         )
 
     def test_deep_monorepo_path_collapses(self):
