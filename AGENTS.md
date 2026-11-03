@@ -186,10 +186,13 @@ Rules for `tests/docker/`:
 
 This repo is public, so git hooks block leaks before they leave the machine. `_pydotlib/leak_guard.py` holds the logic; `githooks/` wraps it.
 
-- **Blocks:** added lines and commit messages that match a secret pattern, a `/home/<user>` or `/Users/<user>` path, or a denylist entry. Pre-push rescans every outgoing commit, annotated tag message and tagged blob. Pre-commit also rejects lines below the end-of-config sentinel in the shell rc files.
-- **Shared denylist:** `githooks/denylist`, tracked. It may only hold widely public terms (such as public employer domains), never private ones.
-- **Personal denylist:** `$XDG_CONFIG_HOME/dotfiles/commit-denylist` (usually `~/.config/dotfiles/commit-denylist`), untracked and per machine. Bootstrap writes a commented template. A missing file is only a warning.
-- **Fail closed:** a parse error, a malformed denylist entry or a crash blocks and names `--no-verify`.
+- **Blocks:** added lines, added file names and commit messages that match a secret pattern, a `/home/<user>` or `/Users/<user>` path, or a denylist entry. Pre-push rescans every outgoing commit, annotated tag message and tagged blob. Pre-commit also rejects lines below the end-of-config sentinel in the shell rc files.
+- **Commit messages:** commit-msg skips git's comment lines (`core.commentString`/`core.commentChar`); pre-push scans the final message, so a kept `#` line is caught there.
+- **Not scanned:** commit identity (author, committer) and ref names.
+- **Shared denylist:** `githooks/denylist`, tracked. It may only hold widely public terms (such as public employer domains), never private ones. Its own entries don't apply to it; every other rule does.
+- **Personal denylist:** `$XDG_CONFIG_HOME/dotfiles/commit-denylist` (usually `~/.config/dotfiles/commit-denylist`), untracked and per machine. Bootstrap writes a commented template. A missing or empty file is only a warning.
+- **Fail closed:** a parse error, a malformed denylist entry, an unscannable pushed object (such as a tree) or a crash blocks and names `--no-verify`.
+- **First push:** to a remote with no remote-tracking refs, pre-push scans the full history. That's slow and may hit old content; use `--no-verify` deliberately, or push from a clone that already tracks the remote.
 - **Bypass:** append `leak-guard: allow` to a line to exempt it from the pattern and denylist rules (not the end-of-config sentinel check). Use `--no-verify` for a deliberate exception.
 - **Commands:** `leak-guard scan [PATH...]` scans whole files (default: every tracked file). `leak-guard status` shows whether the hooks are on and which denylists loaded.
 - **Enabling:** bootstrap sets `core.hooksPath=githooks` in this repo and leaves any other existing value alone. Re-run it on each machine.
