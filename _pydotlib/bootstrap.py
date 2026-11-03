@@ -2,6 +2,8 @@
 Utility functions for the bootstrap.py program.
 """
 
+from __future__ import annotations
+
 import copy
 import enum
 import functools

@@ -1,6 +1,8 @@
 """Leak guard: a pure scanning core (rules, denylist and diff parsing, line scanning), then the
 git plumbing and CLI behind bin/leak-guard and the githooks/ wrappers."""
 
+from __future__ import annotations
+
 import argparse
 import os
 import re

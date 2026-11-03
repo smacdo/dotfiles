@@ -1,5 +1,7 @@
 """Tests for _pydotlib.leak_guard (scanning core, git plumbing, CLI)."""
 
+from __future__ import annotations
+
 import contextlib
 import io
 import os

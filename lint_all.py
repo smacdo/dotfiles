@@ -2,6 +2,8 @@
 # Author: Scott MacDonald <scott@smacdo.com>
 # Purpose: CI linter for the dotfiles repository.
 
+from __future__ import annotations
+
 import argparse
 import logging
 import os
