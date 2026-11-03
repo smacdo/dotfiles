@@ -61,7 +61,7 @@ BUILTIN_RULES: tuple[Rule, ...] = (
     Rule("aws-access-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b"), _SECRET_HINT),
     Rule("slack-token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), _SECRET_HINT),
     Rule("credential-path", re.compile(r"/var/[^/\s<>]+/credentials/"), _PATH_HINT),
-    Rule("home-path", re.compile(r"(?<![\w.~-])(?:/home|/Users)/([A-Za-z0-9._-]+)"), _PATH_HINT, HOME_NAME_ALLOWLIST),
+    Rule("home-path", re.compile(r"(?:(?<![\w.~-])|(?<=/mnt/[a-z])|(?<=/var)|(?<=/Data))(?:/home|/Users)/([A-Za-z0-9._-]+)"), _PATH_HINT, HOME_NAME_ALLOWLIST),
 )
 
 

@@ -73,10 +73,20 @@ class TestBuiltinRules(unittest.TestCase):
         self.assertEqual([h.rule for h in scan_one("/var/" + "lib-svc.d/credentials/key")], ["credential-path"])
 
     def test_home_path_left_boundary(self) -> None:
-        for line in ('says "set by /some/not/home/directory/file"', "https://site/home/x", "~/home/x", "./Users/x"):
+        for line in ('says "set by /some/not/home/directory/file"', "https://site/home/x", "~/home/x", "./Users/x", "/home/testuser", "/Users/user"):
             self.assertEqual(scan_one(line), [], line)
         for line in ("file:///home/" + "alice/x", "HOME=/home/" + "alice", '"/Users/' + 'alice"', "(/home/" + "alice)"):
             self.assertEqual([h.rule for h in scan_one(line)], ["home-path"], line)
+
+    def test_home_path_under_platform_prefixes(self) -> None:
+        for line in (
+            "export BROWSER=/mnt/c/Users/" + "alice/AppData/x",
+            "/var/home/" + "alice/x",
+            "/System/Volumes/Data/Users/" + "alice",
+        ):
+            self.assertEqual([h.rule for h in scan_one(line)], ["home-path"], line)
+        for line in ("/mnt/c/Users/" + "user/x", "/var/home/testuser/x", "/mnt/cd/Users/x", "/variable/home/x"):
+            self.assertEqual(scan_one(line), [], line)
 
     def test_home_path(self) -> None:
         self.assert_rule("/home/" + "alice/x", "home-path", "/home/testuser/x")
