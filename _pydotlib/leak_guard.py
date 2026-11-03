@@ -315,10 +315,18 @@ def _git_config(repo: Path, key: str) -> str | None:
 
 
 def comment_markers(repo: Path) -> tuple[str, ...]:
-    """Returns the prefixes git treats as commit message comments (core.commentString, else core.commentChar)."""
-    value = _git_config(repo, "core.commentString")
-    if value is None:
-        value = _git_config(repo, "core.commentChar")
+    """Returns the prefixes git treats as commit message comments.
+
+    Git reads core.commentChar and core.commentString as one setting, so the last one set wins.
+    """
+    key_re = r"^core\.comment(char|string)$"
+    result = subprocess.run(
+        ["git", "config", "-z", "--get-regexp", key_re], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False
+    )
+    if result.returncode not in (0, 1):
+        raise GitError(f"`git config --get-regexp {key_re}` failed (exit {result.returncode}): {result.stderr.strip()}")
+    entries = [e for e in result.stdout.split("\0") if e]
+    value = entries[-1].partition("\n")[2] if entries else ""
     if not value:
         return ("#",)
     return tuple(GIT_AUTO_COMMENT_CHARS) if value == "auto" else (value,)

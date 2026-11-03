@@ -517,6 +517,11 @@ class TestCommitMsg(GitRepoCase):
         self.git("config", "--local", "core.commentString", "auto")
         self.assertEqual(lg.comment_markers(self.repo), tuple("#;@!$%^&|:"))
 
+    def test_comment_markers_last_setting_wins(self) -> None:
+        self.git("config", "--local", "core.commentString", "%")
+        self.git("config", "--local", "core.commentChar", ";")
+        self.assertEqual(lg.comment_markers(self.repo), (";",))
+
     def git_commit(self, *args: str, editor: bool = False) -> subprocess.CompletedProcess[str]:
         env = dict(self.env)
         if editor:
@@ -539,6 +544,17 @@ class TestCommitMsg(GitRepoCase):
     def test_editor_commit_with_untracked_term_file_passes(self) -> None:
         self.personal("zorblax\n")
         self.git("config", "--local", "core.hooksPath", str(ROOT / "githooks"))
+        self.write("zorblax-notes.txt", "untracked\n")
+        self.stage("a.txt", "clean\n")
+        result = self.git_commit(editor=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git("log", "-1", "--format=%B"), "edit message")
+
+    def test_editor_commit_uses_last_comment_setting(self) -> None:
+        self.personal("zorblax\n")
+        self.git("config", "--local", "core.hooksPath", str(ROOT / "githooks"))
+        self.git("config", "--local", "core.commentString", "%")
+        self.git("config", "--local", "core.commentChar", ";")
         self.write("zorblax-notes.txt", "untracked\n")
         self.stage("a.txt", "clean\n")
         result = self.git_commit(editor=True)
