@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,12 @@ HOOKS = ("pre-commit", "commit-msg", "pre-push")
 SHARED_TERM = "fburl" + ".com"
 BAD_HOME = "/home/" + "alice/notes"
 ZERO = "0" * 40
+
+
+def git_version() -> tuple[int, int]:
+    out = subprocess.run(["git", "--version"], capture_output=True, text=True, check=True).stdout
+    m = re.search(r"(\d+)\.(\d+)", out)
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
 
 
 def scan_one(text: str, path: str = "a.txt", rules=None) -> list[lg.Hit]:
@@ -295,18 +302,17 @@ def _chdir(path: Path):
 
 
 class TestMessageLines(unittest.TestCase):
-    def test_keeps_comment_lines_and_stops_at_scissors(self) -> None:
+    def test_drops_comment_lines_and_stops_at_scissors(self) -> None:
         text = "subject\n# comment\nbody\n# ------------------------ >8 ------------------------\ndiff junk\n"
-        self.assertEqual(
-            lg.message_lines(text, "msg"),
-            [AddedLine("msg", 1, "subject"), AddedLine("msg", 2, "# comment"), AddedLine("msg", 3, "body")],
-        )
+        self.assertEqual(lg.message_lines(text, "msg"), [AddedLine("msg", 1, "subject"), AddedLine("msg", 3, "body")])
 
-    def test_scissors_uses_comment_chars(self) -> None:
-        semi = "a\n; ------------------------ >8 ------------------------\nb\n"
+    def test_scissors_and_comments_use_markers(self) -> None:
+        semi = "a\n; c\n; ------------------------ >8 ------------------------\nb\n"
         self.assertEqual([x.text for x in lg.message_lines(semi, "m", (";",))], ["a"])
-        self.assertEqual([x.text for x in lg.message_lines(semi, "m")], ["a", "; ------------------------ >8 ------------------------", "b", ""])
+        self.assertEqual([x.text for x in lg.message_lines(semi, "m")], ["a", "; c", "; ------------------------ >8 ------------------------", "b", ""])
         self.assertEqual([x.text for x in lg.message_lines(semi, "m", ("#", ";"))], ["a"])
+        slashes = "a\n/ not a comment\n// c\n// ------------------------ >8 ------------------------\nb\n"
+        self.assertEqual([x.text for x in lg.message_lines(slashes, "m", ("//",))], ["a", "/ not a comment"])
 
 
 class TestFormatReport(unittest.TestCase):
@@ -476,17 +482,59 @@ class TestCommitMsg(GitRepoCase):
         result = self.run_msg(f"add link\n\nsee https://{SHARED_TERM}/x\n")
         self.assert_blocked(result, "commit-msg:3: [denylist:githooks/denylist:")
 
-    def test_term_in_comment_line_blocks(self) -> None:
-        self.assert_blocked(self.run_msg(f"add link\n# {SHARED_TERM}\n"), "commit-msg:2: [denylist:githooks/denylist:")
+    def test_term_in_comment_line_passes(self) -> None:
+        self.assert_passed(self.run_msg(f"add link\n# {SHARED_TERM}\n"))
 
-    def test_real_commit_with_hash_message_blocks(self) -> None:
+    def test_term_in_non_comment_line_blocks(self) -> None:
+        self.assert_blocked(self.run_msg(f"add link\n# comment\n {SHARED_TERM}\n"), "commit-msg:3: [denylist:githooks/denylist:")
+
+    def test_comment_markers_from_config(self) -> None:
+        self.assertEqual(lg.comment_markers(self.repo), ("#",))
+        self.git("config", "--local", "core.commentChar", ";")
+        self.assertEqual(lg.comment_markers(self.repo), (";",))
+        self.git("config", "--local", "core.commentString", "//")
+        self.assertEqual(lg.comment_markers(self.repo), ("//",))
+        self.git("config", "--local", "core.commentString", "auto")
+        self.assertEqual(lg.comment_markers(self.repo), tuple("#;@!$%^&|:"))
+
+    def git_commit(self, *args: str, editor: bool = False) -> subprocess.CompletedProcess[str]:
+        env = dict(self.env)
+        if editor:
+            script = self.tmp / "editor.py"
+            script.write_text(
+                "import sys\npath = sys.argv[1]\ntext = open(path).read()\nopen(path, 'w').write('edit message\\n' + text)\n"
+            )
+            env["GIT_EDITOR"] = f'"{sys.executable}" "{script}"'
+        return subprocess.run(["git", "commit", *args], cwd=self.repo, env=env, capture_output=True, text=True)
+
+    def test_hash_message_passes_commit_msg_but_blocks_push(self) -> None:
         self.git("config", "--local", "core.hooksPath", str(ROOT / "githooks"))
         self.stage("a.txt", "clean\n")
-        result = subprocess.run(
-            ["git", "commit", "-q", "-m", f"#{SHARED_TERM} hotfix"], cwd=self.repo, env=self.env, capture_output=True, text=True
-        )
-        self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn("commit-msg:1: [denylist:githooks/denylist:", result.stderr)
+        result = self.git_commit("-q", "-m", f"#{SHARED_TERM} hotfix")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        head = self.git("rev-parse", "HEAD")
+        push = self.run_cli("hook", "pre-push", "origin", stdin=f"refs/heads/main {head} refs/heads/main {ZERO}\n")
+        self.assert_blocked(push, f"commit:{head[:7]}:1: [denylist:githooks/denylist:")
+
+    def test_editor_commit_with_untracked_term_file_passes(self) -> None:
+        self.personal("zorblax\n")
+        self.git("config", "--local", "core.hooksPath", str(ROOT / "githooks"))
+        self.write("zorblax-notes.txt", "untracked\n")
+        self.stage("a.txt", "clean\n")
+        result = self.git_commit(editor=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git("log", "-1", "--format=%B"), "edit message")
+
+    @unittest.skipIf(git_version() < (2, 45), "core.commentString needs git 2.45+")
+    def test_comment_string_verbose_commit_deleting_term_line_passes(self) -> None:
+        self.personal("zorblax\n")
+        self.commit("notes.txt", "keep\nzorblax line\n")
+        self.git("config", "--local", "core.hooksPath", str(ROOT / "githooks"))
+        self.git("config", "--local", "core.commentString", "//")
+        self.stage("notes.txt", "keep\n")
+        result = self.git_commit("-v", editor=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git("log", "-1", "--format=%B"), "edit message")
 
     def test_scissors_honors_comment_char(self) -> None:
         self.git("config", "--local", "core.commentChar", ";")

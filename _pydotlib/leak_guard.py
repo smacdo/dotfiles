@@ -201,6 +201,8 @@ def scan_lines(lines: Iterable[AddedLine], rules: Sequence[Rule]) -> list[Hit]:
 
 GUARD_ROOT = Path(__file__).resolve().parent.parent
 SCISSORS_BODY = " ------------------------ >8 ------------------------"
+# The characters git may pick for `core.commentChar=auto`.
+GIT_AUTO_COMMENT_CHARS = "#;@!$%^&|:"
 BYPASS = "bypass (deliberate exceptions only): git commit --no-verify / git push --no-verify"
 SENTINEL_RULE = "end-of-config-sentinel"
 # AddedLine.line for an added file's path, which is scanned like a line of content.
@@ -276,32 +278,43 @@ def load_rules(guard_root: Path, personal_path: Path) -> tuple[list[Rule], list[
     return rules, warnings
 
 
-def message_lines(text: str, source: str, comment_chars: Sequence[str] = ("#",)) -> list[AddedLine]:
-    """Returns every commit message line before the scissors line (`<comment char>` + SCISSORS_BODY).
+def message_lines(text: str, source: str, comment_markers: Sequence[str] = ("#",)) -> list[AddedLine]:
+    """Returns the commit message lines before the scissors line (`<marker>` + SCISSORS_BODY),
+    minus comment lines (those starting with any of `comment_markers`).
 
-    Comment lines are kept: under `-m`, `-F`, or `--cleanup=verbatim|whitespace` git commits them.
+    Under `-m`, `-F` or `--cleanup=verbatim|whitespace` git keeps comment lines; pre-push scans
+    the final message, so it catches those.
     """
-    scissors = {c + SCISSORS_BODY for c in comment_chars}
+    markers = tuple(comment_markers)
+    scissors = {m + SCISSORS_BODY for m in markers}
     out: list[AddedLine] = []
     for lineno, raw in enumerate(text.split("\n"), start=1):
         line = raw.removesuffix("\r")
         if line in scissors:
             break
-        out.append(AddedLine(source, lineno, line))
+        if not line.startswith(markers):
+            out.append(AddedLine(source, lineno, line))
     return out
 
 
-def comment_chars(repo: Path) -> tuple[str, ...]:
-    """Returns the comment characters git may use for the scissors line (`core.commentChar`)."""
-    result = subprocess.run(
-        ["git", "config", "--get", "core.commentChar"], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False
-    )
+def _git_config(repo: Path, key: str) -> str | None:
+    """Returns the value of `key` as git sees it from `repo`, or None if it's unset."""
+    result = subprocess.run(["git", "config", "--get", key], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
     if result.returncode == 1:
-        return ("#",)
+        return None
     if result.returncode != 0:
-        raise GitError(f"`git config --get core.commentChar` failed (exit {result.returncode}): {result.stderr.strip()}")
-    value = result.stdout.rstrip("\n")
-    return ("#", ";") if value == "auto" else (value,)
+        raise GitError(f"`git config --get {key}` failed (exit {result.returncode}): {result.stderr.strip()}")
+    return result.stdout.rstrip("\n")
+
+
+def comment_markers(repo: Path) -> tuple[str, ...]:
+    """Returns the prefixes git treats as commit message comments (core.commentString, else core.commentChar)."""
+    value = _git_config(repo, "core.commentString")
+    if value is None:
+        value = _git_config(repo, "core.commentChar")
+    if not value:
+        return ("#",)
+    return tuple(GIT_AUTO_COMMENT_CHARS) if value == "auto" else (value,)
 
 
 def _added_names(raw: bytes) -> list[AddedLine]:
@@ -484,14 +497,10 @@ def _scan(paths: Sequence[str], rules: Sequence[Rule]) -> int:
 
 
 def _hooks_state(repo_root: Path) -> str:
-    result = subprocess.run(
-        ["git", "config", "--get", "core.hooksPath"], cwd=repo_root, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False
-    )
-    if result.returncode == 1:
+    value = _git_config(repo_root, "core.hooksPath")
+    if value is None:
         return "hooks: not enabled (core.hooksPath is unset; run bootstrap.py)"
-    if result.returncode != 0:
-        raise GitError(f"`git config --get core.hooksPath` failed (exit {result.returncode}): {result.stderr.strip()}")
-    value = result.stdout.strip()
+    value = value.strip()
     if Path(repo_root, value).resolve() == (repo_root / "githooks").resolve():
         return f"hooks: enabled (core.hooksPath={value})"
     return f"hooks: not enabled (core.hooksPath={value})"
@@ -551,7 +560,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         return _scan(args.paths, rules)
     if args.hook == "commit-msg":
         text = Path(args.file).read_bytes().decode("utf-8", errors="replace")
-        return _report(scan_lines(message_lines(text, "commit-msg", comment_chars(Path.cwd())), rules))
+        return _report(scan_lines(message_lines(text, "commit-msg", comment_markers(Path.cwd())), rules))
     repo = repo_toplevel(Path.cwd())
     if args.hook == "pre-commit":
         return _report(scan_lines(staged_added_lines(repo), rules) + staged_sentinel_hits(repo))
