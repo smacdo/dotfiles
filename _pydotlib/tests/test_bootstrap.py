@@ -2450,6 +2450,46 @@ class TestConfigureLeakGuard(unittest.TestCase):
         self.assertEqual(len(cm.records), 1)
         self.assertTrue(self.denylist.exists())
 
+    def test_invalid_git_dir_inside_parent_repo_leaves_parent_alone(self) -> None:
+        self._init_repo()
+        child = self.repo / "child"
+        (child / ".git").mkdir(parents=True)
+        config = self.repo / ".git" / "config"
+        before = config.read_bytes()
+        with patch.dict(os.environ, self.env, clear=True):
+            with self.assertLogs(level="WARNING") as cm:
+                configure_leak_guard(child, self.denylist)
+        self.assertEqual(config.read_bytes(), before)
+        self.assertEqual(len(cm.records), 1)
+        self.assertIn(str(child), cm.records[0].getMessage())
+        self.assertEqual(self.denylist.read_text(), DENYLIST_TEMPLATE)
+
+    def _locked_dir(self) -> Path:
+        locked = self.tmp / "locked"
+        locked.mkdir()
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o700)
+        return locked
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_unreadable_repo_parent_warns_once(self) -> None:
+        repo = self._locked_dir() / "repo"
+        with patch.dict(os.environ, self.env, clear=True):
+            with self.assertLogs(level="WARNING") as cm:
+                configure_leak_guard(repo, self.denylist)
+        self.assertEqual(len(cm.records), 1)
+        self.assertEqual(self.denylist.read_text(), DENYLIST_TEMPLATE)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_unreadable_denylist_parent_warns_once(self) -> None:
+        self._init_repo()
+        denylist = self._locked_dir() / "dotfiles" / "commit-denylist"
+        with patch.dict(os.environ, self.env, clear=True):
+            with self.assertLogs(level="WARNING") as cm:
+                configure_leak_guard(self.repo, denylist)
+        self.assertEqual(len(cm.records), 1)
+        self.assertEqual(self._hooks_path(), "githooks")
+
     def test_existing_template_is_never_overwritten(self) -> None:
         self.denylist.parent.mkdir(parents=True)
         self.denylist.write_bytes(b"secret-word\n")

@@ -617,6 +617,24 @@ def _git_local_config(repo_root: Path, *args: str) -> subprocess.CompletedProces
 def _enable_leak_guard_hooks(repo_root: Path, dry_run: bool) -> None:
     dry_text = "[DRY RUN] " if dry_run else ""
     try:
+        if not (repo_root / ".git").exists():
+            logging.debug(f"{dry_text}{repo_root} has no .git; skipping leak guard hooks")
+            return
+        # An invalid .git makes git walk up to a parent checkout; never configure that one.
+        top = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if top.returncode != 0:
+            logging.warning(f"Could not enable leak guard hooks: {top.stderr.strip() or 'git failed'}")
+            return
+        if Path(top.stdout.strip()).resolve() != repo_root.resolve():
+            logging.warning(
+                f"Not enabling leak guard hooks: git resolves {repo_root} to the checkout at {top.stdout.strip()}"
+            )
+            return
         current = _git_local_config(repo_root, "--get", "core.hooksPath")
         if current.returncode == 0:
             value = current.stdout.strip()
@@ -649,19 +667,14 @@ def configure_leak_guard(repo_root: Path, denylist_path: Path, dry_run: bool = F
     refusing the repo) log one warning and bootstrap continues.
     """
     dry_text = "[DRY RUN] " if dry_run else ""
-
-    if (repo_root / ".git").exists():
-        _enable_leak_guard_hooks(repo_root, dry_run)
-    else:
-        logging.debug(f"{dry_text}{repo_root} has no .git; skipping leak guard hooks")
-
-    if denylist_path.exists():
-        logging.debug(f"{dry_text}Denylist already exists at {denylist_path}")
-        return
-    if dry_run:
-        logging.info(f"{dry_text}Would write denylist template to {denylist_path}")
-        return
+    _enable_leak_guard_hooks(repo_root, dry_run)
     try:
+        if denylist_path.exists():
+            logging.debug(f"{dry_text}Denylist already exists at {denylist_path}")
+            return
+        if dry_run:
+            logging.info(f"{dry_text}Would write denylist template to {denylist_path}")
+            return
         denylist_path.parent.mkdir(parents=True, exist_ok=True)
         with denylist_path.open("x") as f:
             f.write(DENYLIST_TEMPLATE)
