@@ -322,6 +322,10 @@ class TestFormatReport(unittest.TestCase):
         self.assertEqual(lines[1:3], ["p:2: [r] short", "q:3: [s] z"])
         self.assertEqual(lines[3:], ["fix: hint one", "fix: hint two", BYPASS])
 
+    def test_line_zero_is_file_name_except_for_sentinel(self) -> None:
+        lines = lg.format_report([lg.Hit("bin/x-tool.sh", 0, "r", "bin/x-tool.sh", "h"), lg.Hit(".zshrc", 0, lg.SENTINEL_RULE, "sentinel not found", "h")])
+        self.assertEqual(lines[:2], ["bin/x-tool.sh:(file name): [r] bin/x-tool.sh", ".zshrc:0: [end-of-config-sentinel] sentinel not found"])
+
 
 class GitRepoCase(unittest.TestCase):
     """Hermetic temp repo: no system/global git config, HOME and XDG in the temp dir."""
@@ -499,6 +503,55 @@ class TestCommitMsg(GitRepoCase):
     def test_term_below_scissors_passes(self) -> None:
         text = f"subject\n# ------------------------ >8 ------------------------\n+{SHARED_TERM}\n"
         self.assert_passed(self.run_msg(text))
+
+
+class TestFileNames(GitRepoCase):
+    TERM = "zorblax"
+
+    def setUp(self) -> None:
+        super().setUp()
+        path = self.personal(self.TERM + "\n")
+        self.rule = f"[denylist:{path}:1]"
+
+    def push(self, local_sha: str, remote_sha: str = ZERO) -> subprocess.CompletedProcess[str]:
+        stdin = f"refs/heads/main {local_sha} refs/heads/main {remote_sha}\n"
+        return self.run_cli("hook", "pre-push", "origin", stdin=stdin)
+
+    def test_empty_new_file_name_blocks_pre_commit(self) -> None:
+        self.stage("zorblax-notes.txt", "")
+        self.assert_blocked(self.run_cli("hook", "pre-commit"), f"zorblax-notes.txt:(file name): {self.rule} zorblax-notes.txt")
+
+    def test_odd_file_name_blocks_pre_commit(self) -> None:
+        self.git("config", "--local", "core.quotePath", "true")
+        self.stage("café dir/zorblax\tx.txt", "")
+        self.assert_blocked(self.run_cli("hook", "pre-commit"), f"café dir/zorblax\tx.txt:(file name): {self.rule}")
+
+    def test_renamed_into_codename_path_blocks_pre_commit(self) -> None:
+        self.git("config", "--local", "diff.renames", "true")
+        self.commit("tool.sh", "echo hi\n")
+        (self.repo / "bin").mkdir()
+        self.git("mv", "tool.sh", "bin/zorblax-tool.sh")
+        self.assert_blocked(self.run_cli("hook", "pre-commit"), f"bin/zorblax-tool.sh:(file name): {self.rule}")
+
+    def test_modified_file_name_not_rescanned(self) -> None:
+        self.commit("zorblax-notes.txt", "one\n")
+        self.stage("zorblax-notes.txt", "one\ntwo\n")
+        self.assert_passed(self.run_cli("hook", "pre-commit"))
+
+    def test_empty_new_file_name_blocks_pre_push(self) -> None:
+        base = self.commit("a.txt", "clean\n")
+        head = self.commit("zorblax-notes.txt", "")
+        self.assert_blocked(self.push(head, remote_sha=base), f"zorblax-notes.txt:(file name): {self.rule}")
+        self.assert_blocked(self.push(head), f"zorblax-notes.txt:(file name): {self.rule}")
+
+    def test_renamed_into_codename_path_blocks_pre_push(self) -> None:
+        self.git("config", "--local", "diff.renames", "true")
+        base = self.commit("tool.sh", "echo hi\n")
+        (self.repo / "bin").mkdir()
+        self.git("mv", "tool.sh", "bin/zorblax-tool.sh")
+        self.git("commit", "-q", "--no-verify", "-m", "move")
+        head = self.git("rev-parse", "HEAD")
+        self.assert_blocked(self.push(head, remote_sha=base), f"bin/zorblax-tool.sh:(file name): {self.rule}")
 
 
 class TestPrePush(GitRepoCase):

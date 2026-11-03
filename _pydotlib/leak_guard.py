@@ -203,6 +203,8 @@ GUARD_ROOT = Path(__file__).resolve().parent.parent
 SCISSORS_BODY = " ------------------------ >8 ------------------------"
 BYPASS = "bypass (deliberate exceptions only): git commit --no-verify / git push --no-verify"
 SENTINEL_RULE = "end-of-config-sentinel"
+# AddedLine.line for an added file's path, which is scanned like a line of content.
+FILE_NAME_LINE = 0
 
 _SENTINEL_HINT = "keep the end-of-config sentinel last; put additions above it or in ~/.config/dotfiles/my_*.sh"
 _MAX_TEXT = 160
@@ -302,10 +304,17 @@ def comment_chars(repo: Path) -> tuple[str, ...]:
     return ("#", ";") if value == "auto" else (value,)
 
 
+def _added_names(raw: bytes) -> list[AddedLine]:
+    """Returns a FILE_NAME_LINE entry for each path in NUL-separated `--name-only -z` output."""
+    names = (n.decode("utf-8", errors="replace") for n in raw.split(b"\0") if n)
+    return [AddedLine(name, FILE_NAME_LINE, name) for name in names]
+
+
 def staged_added_lines(repo_root: Path) -> list[AddedLine]:
-    """Returns the lines the index adds relative to HEAD in `repo_root`."""
+    """Returns the paths of files the index adds and the lines it adds, relative to HEAD in `repo_root`."""
+    names = _git(repo_root, "diff", "--cached", *_DIFF_FLAGS, "--name-only", "-z", "--diff-filter=A")
     raw = _git(repo_root, "diff", "--cached", *_DIFF_FLAGS)
-    return parse_added_lines(raw.decode("utf-8", errors="replace"))
+    return _added_names(names) + parse_added_lines(raw.decode("utf-8", errors="replace"))
 
 
 def staged_sentinel_hits(repo_root: Path) -> list[Hit]:
@@ -328,13 +337,14 @@ def _has_commit(repo_root: Path, sha: str) -> bool:
 
 
 def _log_added_lines(repo_root: Path, revs: Sequence[str]) -> list[AddedLine]:
-    """Returns added lines and message lines for each commit in `revs`, one commit at a time."""
+    """Returns added file paths, added lines and message lines for each commit in `revs`."""
     # A per-run random tag keeps file content from forging commit boundaries.
     tag = f"leak-guard-{secrets.token_hex(8)}"
     start, end = f"\0{tag}-start ", f"\0{tag}-end\n"
     fmt = f"--format=%x00{tag}-start %H%n%B%x00{tag}-end"
     raw = _git(repo_root, "log", "-p", "--root", "--no-show-signature", *_DIFF_FLAGS, fmt, *revs, "--")
-    out: list[AddedLine] = []
+    names = _git(repo_root, "log", "--root", "--no-show-signature", *_DIFF_FLAGS, "--name-only", "-z", "--diff-filter=A", "--format=", *revs, "--")
+    out = _added_names(names)
     for chunk in raw.decode("utf-8", errors="replace").split(start)[1:]:
         header, found, diff = chunk.partition(end)
         if not found:
@@ -415,9 +425,14 @@ def _truncate(text: str) -> str:
     return text if len(text) <= _MAX_TEXT else text[: _MAX_TEXT - 3] + "..."
 
 
+def _location(hit: Hit) -> str:
+    # The sentinel check reports a missing sentinel as line 0 too; that one isn't a file name.
+    return "(file name)" if hit.line == FILE_NAME_LINE and hit.rule != SENTINEL_RULE else str(hit.line)
+
+
 def format_report(hits: Sequence[Hit]) -> list[str]:
     """Returns the report lines for `hits`: one per hit, then deduplicated fixes, then the bypass."""
-    lines = [f"{h.path}:{h.line}: [{h.rule}] {_truncate(h.text)}" for h in hits]
+    lines = [f"{h.path}:{_location(h)}: [{h.rule}] {_truncate(h.text)}" for h in hits]
     lines += [f"fix: {hint}" for hint in dict.fromkeys(h.hint for h in hits)]
     lines.append(BYPASS)
     return lines
