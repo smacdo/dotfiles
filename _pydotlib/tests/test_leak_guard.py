@@ -839,13 +839,32 @@ class TestStatus(GitRepoCase):
         self.assertIn("(not found)", result.stdout)
         self.assertIn("warning: personal denylist not found at", result.stderr)
 
+    def make_hook(self, name: str, mode: int = 0o755) -> None:
+        path = self.repo / "githooks" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("#!/bin/sh\n")
+        path.chmod(mode)
+
     def test_enabled_with_personal(self) -> None:
         self.git("config", "--local", "core.hooksPath", "githooks")
+        for hook in HOOKS:
+            self.make_hook(hook)
         path = self.personal("alpha\nre:beta[0-9]\n")
         result = self.run_cli("status")
         self.assert_passed(result)
         self.assertIn("hooks: enabled (core.hooksPath=githooks)", result.stdout)
         self.assertIn(f"personal denylist: {path} (2 rules)", result.stdout)
+
+    def test_hook_files_missing_or_not_executable(self) -> None:
+        self.git("config", "--local", "core.hooksPath", "githooks")
+        self.make_hook("pre-commit")
+        self.make_hook("commit-msg", mode=0o644)
+        result = self.run_cli("status")
+        self.assert_passed(result)
+        self.assertIn(
+            "hooks: not enabled (core.hooksPath=githooks, but githooks/commit-msg is not executable; githooks/pre-push is missing)",
+            result.stdout,
+        )
 
     def test_foreign_hooks_path(self) -> None:
         self.git("config", "--local", "core.hooksPath", "/elsewhere/hooks")

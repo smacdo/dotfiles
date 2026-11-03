@@ -205,6 +205,7 @@ SCISSORS_BODY = " ------------------------ >8 ------------------------"
 GIT_AUTO_COMMENT_CHARS = "#;@!$%^&|:"
 BYPASS = "bypass (deliberate exceptions only): git commit --no-verify / git push --no-verify"
 SENTINEL_RULE = "end-of-config-sentinel"
+HOOK_NAMES = ("pre-commit", "commit-msg", "pre-push")
 # AddedLine.line for an added file's path, which is scanned like a line of content.
 FILE_NAME_LINE = 0
 
@@ -505,9 +506,19 @@ def _hooks_state(repo_root: Path) -> str:
     if value is None:
         return "hooks: not enabled (core.hooksPath is unset; run bootstrap.py)"
     value = value.strip()
-    if Path(repo_root, value).resolve() == (repo_root / "githooks").resolve():
-        return f"hooks: enabled (core.hooksPath={value})"
-    return f"hooks: not enabled (core.hooksPath={value})"
+    hooks_dir = (repo_root / "githooks").resolve()
+    if Path(repo_root, value).resolve() != hooks_dir:
+        return f"hooks: not enabled (core.hooksPath={value})"
+    problems: list[str] = []
+    for hook in HOOK_NAMES:
+        path = hooks_dir / hook
+        if not path.is_file():
+            problems.append(f"githooks/{hook} is missing")
+        elif not os.access(path, os.X_OK):
+            problems.append(f"githooks/{hook} is not executable")
+    if problems:
+        return f"hooks: not enabled (core.hooksPath={value}, but {'; '.join(problems)})"
+    return f"hooks: enabled (core.hooksPath={value})"
 
 
 def _describe_denylist(path: Path, source: str) -> str:
