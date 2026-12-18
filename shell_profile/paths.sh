@@ -51,20 +51,23 @@ add_path_back() {
 #
 # System and per-machine rc files often re-add directories that are already in
 # PATH. bash calls this at the end of .bashrc; zsh keeps PATH unique with
-# `typeset -U` in .zshenv instead (this loop relies on sh/bash word splitting).
+# `typeset -U` in .zshenv instead.
 #==============================================================================#
 dedupe_path() {
-  _new="" _old_ifs=$IFS
-  IFS=:
-  for _dir in $PATH; do
-    case ":$_new:" in
+  # Split only on colons. Empty entries mean the current directory, and
+  # glob characters in a directory name must stay literal.
+  _remaining=$PATH:
+  _new=""
+  while [ -n "$_remaining" ]; do
+    _dir=${_remaining%%:*}
+    _remaining=${_remaining#*:}
+    case ":$_new" in
       *:"$_dir":*) ;;
-      *) _new="${_new:+$_new:}$_dir" ;;
+      *) _new="$_new$_dir:" ;;
     esac
   done
-  IFS=$_old_ifs
-  PATH=$_new
-  unset _new _old_ifs _dir
+  PATH=${_new%:}
+  unset _new _remaining _dir
 }
 
 # Some tools like to install to .local/bin

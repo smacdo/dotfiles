@@ -42,6 +42,13 @@ class DedupePathTests(unittest.TestCase):
     def test_unique_path_is_unchanged(self):
         self.assertEqual(self._dedupe("sh", "/x:/y:/z"), "/x:/y:/z")
 
+    def test_literal_globs_and_empty_entries(self):
+        for shell in ("sh", "bash"):
+            if shutil.which(shell):
+                with self.subTest(shell=shell):
+                    self.assertEqual(self._dedupe(shell, ":bin/*:/a b::bin/*:"), ":bin/*:/a b")
+                    self.assertEqual(self._dedupe(shell, "/a:/a:"), "/a:")
+
     def test_restores_ifs(self):
         script = (
             f'. "{PATHS_SH}"; PATH="/a:/a"; before="$IFS"; dedupe_path; '
@@ -60,4 +67,3 @@ class ZshenvUniquePathTests(unittest.TestCase):
                 {"ZDOTDIR": str(REPO_ROOT), "S_DOTFILE_ROOT": str(REPO_ROOT)},
             )
         self.assertEqual(out.strip(), "/x:/y")
-
