@@ -370,8 +370,11 @@ def _log_added_lines(repo_root: Path, revs: Sequence[str]) -> list[AddedLine]:
     tag = f"leak-guard-{secrets.token_hex(8)}"
     start, end = f"\0{tag}-start ", f"\0{tag}-end\n"
     fmt = f"--format=%x00{tag}-start %H%n%B%x00{tag}-end"
-    raw = _git(repo_root, "log", "-p", "--root", "--no-show-signature", *_DIFF_FLAGS, fmt, *revs, "--")
-    names = _git(repo_root, "log", "--root", "--no-show-signature", *_DIFF_FLAGS, "--name-only", "-z", "--diff-filter=A", "--format=", *revs, "--")
+    # Include edits made during a merge. Keep walking all parents so a
+    # change introduced and reverted on a side branch is still scanned.
+    log_flags = ("--root", "--diff-merges=first-parent", "--no-show-signature", *_DIFF_FLAGS)
+    raw = _git(repo_root, "log", "-p", *log_flags, fmt, *revs, "--")
+    names = _git(repo_root, "log", *log_flags, "--name-only", "-z", "--diff-filter=A", "--format=", *revs, "--")
     out = _added_names(names)
     for chunk in raw.decode("utf-8", errors="replace").split(start)[1:]:
         header, found, diff = chunk.partition(end)

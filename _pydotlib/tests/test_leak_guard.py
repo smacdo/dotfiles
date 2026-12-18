@@ -657,6 +657,20 @@ class TestPrePush(GitRepoCase):
         head = self.commit("notes.txt", f"{BAD_HOME}\n")
         self.assert_blocked(self.push(head), "notes.txt:1: [home-path]", BYPASS)
 
+    def test_merge_only_additions_are_scanned(self) -> None:
+        base = self.commit("base.txt", "base\n")
+        self.git("checkout", "-qb", "topic")
+        self.commit("topic.txt", "topic\n")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "--no-ff", "--no-commit", "topic")
+        self.stage("notes.txt", f"{BAD_HOME}\n")
+        self.stage(SHARED_TERM, "")
+        self.git("commit", "-qm", "merge topic")
+        self.assert_blocked(
+            self.push(self.git("rev-parse", "HEAD"), remote_sha=base),
+            "notes.txt:1: [home-path]", f"{SHARED_TERM}:(file name):",
+        )
+
     def test_root_commit_scanned_despite_config(self) -> None:
         self.git("config", "--local", "log.showRoot", "false")
         self.git("config", "--local", "diff.noprefix", "true")
