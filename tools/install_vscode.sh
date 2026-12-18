@@ -192,7 +192,7 @@ install_extensions() {
 
         [[ -z "$ext" ]] && continue
 
-        if echo "$current_extensions" | grep -qi "^${ext}$"; then
+        if grep -Fqix -- "$ext" <<< "$current_extensions"; then
             success "Extension already installed: $ext"
         else
             info "Installing extension: $ext"
