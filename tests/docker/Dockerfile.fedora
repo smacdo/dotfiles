@@ -9,7 +9,8 @@ RUN dnf install -y \
     zsh \
     && dnf clean all
 
-RUN useradd -m -s /bin/bash testuser
+# The dry-run test starts with an empty home, then seeds its own upgrade files.
+RUN mkdir /etc/empty-skel && useradd -m -k /etc/empty-skel -s /bin/bash testuser
 
 USER testuser
 WORKDIR /home/testuser

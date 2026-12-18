@@ -11,7 +11,8 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Create a test user (not root) to simulate real usage
-RUN useradd -m -s /bin/bash testuser
+# The dry-run test starts with an empty home, then seeds its own upgrade files.
+RUN mkdir /etc/empty-skel && useradd -m -k /etc/empty-skel -s /bin/bash testuser
 
 # Switch to test user
 USER testuser
