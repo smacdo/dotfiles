@@ -46,12 +46,24 @@ curl -fsSL https://raw.githubusercontent.com/smacdo/dotfiles/master/bin/generate
 
 ### Bootstrap
 
-Clone the dotfiles repository to your machine, then symbolically link standard shell config files (`.vimrc`, `.bashrc`, `.zshrc`, etc.) to files found in this repository.
+Clone the repository and run bootstrap to install the configuration files.
 
 ```
 git clone git@github.com:smacdo/dotfiles.git ~/.dotfiles
 cd ~/.dotfiles && ./bootstrap.py
 ```	
+
+Bootstrap creates local `~/.bashrc` and `~/.zshrc` files that source the shared
+files in the checkout. Installers can append settings locally. Edit the files
+in the checkout for changes you want on every machine. Most other files,
+including `~/.vimrc`, remain symlinks.
+
+To upgrade, check `git diff -- .bashrc .zshrc` for lines previously added by
+installers. Save machine-specific lines privately and remove them from the
+checkout before rerunning bootstrap. It replaces links to the shared files
+in place. You can then append your saved lines to the local files. Bootstrap
+backs up an existing regular file to `.ORIGINAL` before replacing it and
+leaves unrelated symlinks alone.
 
 Bootstrap also enables git hooks (the leak guard) that block commits and pushes containing secrets or denylisted terms. Add your own private terms to `~/.config/dotfiles/commit-denylist`, which bootstrap creates as a template.
 

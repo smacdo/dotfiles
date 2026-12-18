@@ -89,7 +89,7 @@ Supports **zsh** (primary) and **bash**. Shared vendor-neutral modules live in `
 
 ### Bootstrap System
 
-`bootstrap.py` creates symlinks from repo files into `$HOME` and `~/.config/`, except `~/.gitconfig`, which is a local stub (not a symlink) that includes the repo `.gitconfig`. Uses `_pydotlib/bootstrap.py`:`safe_symlink()`, which backs up existing files to `.ORIGINAL`. The repo root is identified by `.__dotfiles_root__`; `S_DOTFILE_ROOT` (defaults to `~/.dotfiles`) is used throughout configs to locate the repo.
+`bootstrap.py` uses `safe_symlink()` for most files in `$HOME` and `~/.config/`. Three files are local stubs. `~/.gitconfig` includes the repo `.gitconfig`, and `~/.bashrc` and `~/.zshrc` source the corresponding shared files. Keep the end-of-config sentinels in the tracked files. Local stubs can have installer additions after the source line. The repo root is identified by `.__dotfiles_root__`. Configs use `S_DOTFILE_ROOT` (default `~/.dotfiles`) to locate it.
 
 ### Per-Machine Overrides
 

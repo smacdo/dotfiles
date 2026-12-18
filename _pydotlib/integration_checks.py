@@ -270,9 +270,7 @@ _DOTFILES = f"{_HOME}/.dotfiles"
 _XDG_DATA = f"{_HOME}/.local/share"
 
 # Pre-bootstrap sentinel content the runner writes to ~/.bashrc before invoking
-# bootstrap. After bootstrap, this content must appear in ~/.bashrc.ORIGINAL —
-# the file safe_symlink() backs up before replacing. Anchors the "bootstrap
-# never destroys user data" check below.
+# bootstrap. The shell stub installer must preserve it in ~/.bashrc.ORIGINAL.
 BACKUP_SENTINEL = "SENTINEL_BACKUP_TEST_PRE_BOOTSTRAP"
 
 # Git config key the runner seeds into the legacy ~/.my_gitconfig (value "yes")
@@ -294,7 +292,10 @@ def build_native_checks(home: str, dotfiles: str, *, platform: str) -> list[Chec
     xdg_state = f"{home}/.local/state"
 
     checks: list[Check] = [
-        check_symlink(f"{home}/.bashrc", f"{dotfiles}/.bashrc"),
+        check_command_succeeds(["test", "!", "-L", f"{home}/.bashrc"]),
+        check_command_succeeds(["test", "!", "-L", f"{home}/.zshrc"]),
+        check_file_contains(f"{home}/.bashrc", "/.bashrc"),
+        check_file_contains(f"{home}/.zshrc", "/.zshrc"),
         check_symlink(f"{home}/.bash_profile", f"{dotfiles}/.bash_profile"),
         check_command_succeeds(["test", "!", "-L", f"{home}/.gitconfig"]),
         check_command_output_matches(
@@ -356,11 +357,14 @@ def build_native_checks(home: str, dotfiles: str, *, platform: str) -> list[Chec
 
 
 BOOTSTRAP_CHECKS: list[Check] = [
-    # Symlinks (sample — same shape applies to the other dotfiles).
-    check_symlink(f"{_HOME}/.bashrc", f"{_DOTFILES}/.bashrc"),
-    # Backup safety: bootstrap must NEVER destroy user data. The runner seeds
-    # ~/.bashrc with BACKUP_SENTINEL pre-bootstrap; verify safe_symlink()
-    # moved the original content to ~/.bashrc.ORIGINAL before symlinking.
+    # Upgrade from a regular bashrc and a repo symlink for zshrc. Local
+    # additions made between the two bootstrap runs must survive the second.
+    check_command_succeeds(["test", "!", "-L", f"{_HOME}/.bashrc"]),
+    check_command_succeeds(["test", "!", "-L", f"{_HOME}/.zshrc"]),
+    check_file_contains(f"{_HOME}/.bashrc", '. "$HOME/.dotfiles/.bashrc"'),
+    check_file_contains(f"{_HOME}/.zshrc", '. "$HOME/.dotfiles/.zshrc"'),
+    check_file_contains(f"{_HOME}/.bashrc", "# local installer edit"),
+    check_file_contains(f"{_HOME}/.zshrc", "# local installer edit"),
     check_file_contains(f"{_HOME}/.bashrc.ORIGINAL", BACKUP_SENTINEL),
     check_symlink(f"{_HOME}/.bash_profile", f"{_DOTFILES}/.bash_profile"),
     # ~/.gitconfig is a local stub (the seeded symlink was replaced) that

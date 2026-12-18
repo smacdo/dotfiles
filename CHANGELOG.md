@@ -14,6 +14,9 @@ Entry format:
 - **Removed** support for X. Safe to `rm path/to/x` locally.
 ```
 
+## 2026-12-17
+- **Changed** `~/.bashrc` and `~/.zshrc` to local files that source their shared configs. Check the tracked files for old installer edits, then rerun `bootstrap.py` to replace the symlinks. Future installer edits stay local. See the README for upgrade instructions.
+
 ## 2026-10-30
 - **Added** a git leak guard (`githooks/`, `bin/leak-guard`) that blocks commits and pushes adding secrets, home paths or denylisted terms. Re-run `bootstrap.py` to enable it. Add private terms to `~/.config/dotfiles/commit-denylist`, which bootstrap creates as a template.
 - **Fixed** duplicate `PATH` entries after shell startup (system and per-machine rc files re-adding directories). zsh now keeps `PATH` unique via `typeset -U` in `.zshenv`; bash drops duplicates at the end of `.bashrc`. Open a new shell; no other action needed.

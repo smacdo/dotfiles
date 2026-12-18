@@ -26,6 +26,7 @@ from _pydotlib.bootstrap import (
     initialize_vim_plugin_manager,
     resolve_codex_config_path,
     install_gitconfig_stub,
+    install_shell_stub,
     safe_symlink,
 )
 from _pydotlib.cli import ColoredLogFormatter
@@ -110,8 +111,6 @@ def main() -> int:
         files=[
             (".vim", home_dir / ".vim"),
             (".bash_profile", home_dir / ".bash_profile"),
-            (".bashrc", home_dir / ".bashrc"),
-            (".zshrc", home_dir / ".zshrc"),
             (".zshenv", home_dir / ".zshenv"),
             (".p10k.zsh", home_dir / ".p10k.zsh"),
             ("zsh_files", home_dir / ".zsh"),
@@ -128,6 +127,15 @@ def main() -> int:
             ("settings/wezterm/wezterm.lua", xdg_config_dir() / "wezterm/wezterm.lua"),
         ],
     )
+
+    for name in (".bashrc", ".zshrc"):
+        try:
+            result = install_shell_stub(home_dir / name, dotfiles_root / name, dry_run=args.dry_run)
+        except OSError as e:
+            logging.error(f"Failed to install ~/{name}: {e}")
+            return 1
+        if result is StubResult.FAILED:
+            return 1
 
     try:
         stub_result = install_gitconfig_stub(

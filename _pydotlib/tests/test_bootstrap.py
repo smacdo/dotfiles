@@ -2,6 +2,7 @@ import importlib
 import json
 import logging
 import os
+import shutil
 import ssl
 import stat
 import subprocess
@@ -58,6 +59,7 @@ from _pydotlib.bootstrap import (
     git_clone_repos,
     initialize_vim_plugin_manager,
     install_gitconfig_stub,
+    install_shell_stub,
     is_dotfiles_root,
     resolve_codex_config_path,
     safe_symlink,
@@ -1895,6 +1897,93 @@ class TestGitconfigHelpers(unittest.TestCase):
         repo_file = self._write("repo/.gitconfig", "[user]\n\tname = x\n")
         stub = self._write("stub", f"[include]\n\tpath = {repo_file}\n")
         self.assertEqual(_validate_stub(stub, repo_file), (True, ""))
+
+
+class TestInstallShellStub(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.repo = self.home / ".dotfiles"
+        self.repo.mkdir()
+        self.stub = self.home / ".bashrc"
+        self.shared = self.repo / ".bashrc"
+        self.shared.write_text("value=shared\n")
+
+    def test_upgrade_append_and_rerun(self):
+        for shell in ("bash", "zsh"):
+            with self.subTest(shell=shell):
+                stub = self.home / f".{shell}rc"
+                shared = self.repo / stub.name
+                shared.write_text("value=shared\n")
+                stub.symlink_to(shared.relative_to(self.home))
+                self.assertIs(install_shell_stub(stub, shared, dry_run=True), StubResult.READY)
+                self.assertTrue(stub.is_symlink())
+                self.assertIs(install_shell_stub(stub, shared), StubResult.READY)
+                self.assertFalse(stub.is_symlink())
+                self.assertEqual(stat.S_IMODE(stub.stat().st_mode), 0o600)
+                with stub.open("a") as f:
+                    f.write("value=$value-local\n")
+                self.assertEqual(shared.read_text(), "value=shared\n")
+                before = stub.read_bytes()
+                with patch("_pydotlib.bootstrap.confirm", side_effect=AssertionError):
+                    self.assertIs(install_shell_stub(stub, shared), StubResult.READY)
+                self.assertEqual(stub.read_bytes(), before)
+                self.assertFalse((self.home / f"{stub.name}.ORIGINAL").exists())
+                if shutil.which(shell):
+                    shared.write_text("value=updated\n")
+                    self.assertEqual(self._source(shell, stub), "updated-local")
+
+    def _source(self, shell, stub):
+        return subprocess.check_output(
+            [shell, "-f", "-c", '. "$1"; printf %s "$value"', "test", str(stub)],
+            env={"HOME": str(self.home), "PATH": os.environ["PATH"]}, text=True,
+        )
+
+    def test_custom_checkout_is_quoted(self):
+        shared = self.home / "repo with ' and $variables" / ".bashrc"
+        shared.parent.mkdir()
+        shared.write_text("value=loaded\n")
+        self.assertIs(install_shell_stub(self.stub, shared), StubResult.READY)
+        self.assertEqual(self._source("sh", self.stub), "loaded")
+
+    def test_backup_preserves_bytes_and_decline_is_safe(self):
+        original = b"# original\xff\n"
+        self.stub.write_bytes(original)
+        backup = self.home / ".bashrc.ORIGINAL"
+        with patch("_pydotlib.bootstrap.confirm", return_value=False):
+            self.assertIs(install_shell_stub(self.stub, self.shared), StubResult.SKIPPED)
+        self.assertEqual(self.stub.read_bytes(), original)
+        self.assertFalse(backup.exists())
+        with patch("_pydotlib.bootstrap.confirm", return_value=True):
+            install_shell_stub(self.stub, self.shared, dry_run=True)
+            self.assertFalse(backup.exists())
+            self.assertEqual(self.stub.read_bytes(), original)
+            self.assertIs(install_shell_stub(self.stub, self.shared), StubResult.READY)
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(self._source("sh", self.stub), "shared")
+
+    def test_skip_unrelated_and_broken_links(self):
+        other = self.home / "other"
+        self.stub.symlink_to(other)
+        for exists in (False, True):
+            if exists:
+                other.write_text("mine")
+            self.assertIs(install_shell_stub(self.stub, self.shared), StubResult.SKIPPED)
+            self.assertEqual(os.readlink(self.stub), str(other))
+
+    def test_missing_source_and_self_reference_fail_safely(self):
+        self.assertIs(install_shell_stub(self.stub, self.home / "missing"), StubResult.FAILED)
+        self.assertFalse(self.stub.exists())
+        self.assertIs(install_shell_stub(self.shared, self.shared), StubResult.FAILED)
+        self.assertEqual(self.shared.read_text(), "value=shared\n")
+
+    def test_failed_replace_keeps_link(self):
+        self.stub.symlink_to(self.shared)
+        with patch("os.replace", side_effect=OSError), self.assertRaises(OSError):
+            install_shell_stub(self.stub, self.shared)
+        self.assertTrue(self.stub.is_symlink())
+        self.assertEqual(self.shared.read_text(), "value=shared\n")
 
 
 class TestInstallGitconfigStub(unittest.TestCase):

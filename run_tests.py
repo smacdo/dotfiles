@@ -282,6 +282,7 @@ def run_container_test(runtime: str, repo_root: Path, flavor: str) -> bool:
             (
                 "mkdir -p /home/testuser/.config/dotfiles && "
                 f"echo '{BACKUP_SENTINEL}' > /home/testuser/.bashrc && "
+                "ln -s /home/testuser/.dotfiles/.zshrc /home/testuser/.zshrc && "
                 "echo 'export DOTFILES_TEST_OVERRIDE=loaded' > "
                 "/home/testuser/.config/dotfiles/my_shell_profile.sh"
             ),
@@ -332,6 +333,19 @@ def run_container_test(runtime: str, repo_root: Path, flavor: str) -> bool:
             bootstrap_cmd,
             timeout=BOOTSTRAP_TIMEOUT_SECS,
             label="bootstrap.py",
+        ):
+            return False
+
+        # The checkout is read-only. Appending like a third-party installer
+        # must succeed locally and survive the next bootstrap.
+        if not run_exec(
+            runtime,
+            container_name,
+            ["sh", "-ec", "for file in ~/.bashrc ~/.zshrc; do "
+             "test ! -L \"$file\" && test -f \"$file\" || exit 1; "
+             "echo '# local installer edit' >> \"$file\"; done"],
+            timeout=10,
+            label="append local shell settings",
         ):
             return False
 

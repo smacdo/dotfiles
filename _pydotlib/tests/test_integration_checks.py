@@ -402,8 +402,22 @@ class NativeChecksSmokeTests(unittest.TestCase):
         checks = build_native_checks("/h", "/h/.dotfiles", platform="linux")
         names = [c(MagicMock(return_value=_completed(0, stdout=""))).name for c in checks]
         self.assertTrue(
-            any("/h/.bashrc -> /h/.dotfiles/.bashrc" in n for n in names)
+            any("/h/.bash_profile -> /h/.dotfiles/.bash_profile" in n for n in names)
         )
+
+    def test_shell_stubs_must_not_be_symlinks(self):
+        for home, checks in (
+            ("/h", build_native_checks("/h", "/h/.dotfiles", platform="darwin")),
+            ("/home/testuser", BOOTSTRAP_CHECKS),
+        ):
+            for rc in (".bashrc", ".zshrc"):
+                cmd = ["test", "!", "-L", f"{home}/{rc}"]
+                probe = MagicMock(return_value=_completed(0))
+                [check] = [c for c in checks if c(probe).name == f"`{' '.join(cmd)}` succeeds"]
+                probe.reset_mock()
+                self.assertTrue(check(probe).passed)
+                probe.assert_called_once_with(cmd)
+                self.assertFalse(check(MagicMock(return_value=_completed(1))).passed)
 
     def test_gitconfig_is_checked_via_include_not_symlink(self):
         # ~/.gitconfig is a local stub now, not a symlink into the repo.

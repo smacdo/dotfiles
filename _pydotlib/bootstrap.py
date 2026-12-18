@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import socket
 import ssl
@@ -918,6 +919,54 @@ def _atomic_write_text(path: Path, content: str) -> None:
     except FileNotFoundError:
         mode = 0o600
     _atomic_write_bytes(path, content.encode("utf-8"), mode)
+
+
+def install_shell_stub(stub: Path, shared: Path, dry_run: bool = False) -> StubResult:
+    """Source a shared rc file from a local file that installers can safely edit."""
+    prefix = "[DRY RUN] " if dry_run else ""
+    if not shared.is_file() or shared.resolve() == stub.parent.resolve() / stub.name:
+        logging.error(f"{prefix}Missing or recursive shell config for {stub}: {shared}")
+        return StubResult.FAILED
+
+    # Keep the default checkout portable across home directories. Quote custom
+    # checkout paths as shell literals, including spaces and metacharacters.
+    if shared.parent.resolve() == (stub.parent / ".dotfiles").resolve():
+        source = f'. "$HOME/.dotfiles/{shared.name}"'
+    else:
+        source = f". {shlex.quote(str(shared.resolve()))}"
+    header = "# Local shell configuration. Keep machine-specific additions below the shared config."
+    content = f"{header}\n{source}\n"
+
+    if stub.is_symlink():
+        if not stub.exists() or stub.resolve() != shared.resolve():
+            logging.warning(f"{prefix}Leaving unrelated or broken symlink {stub} alone")
+            return StubResult.SKIPPED
+    elif stub.exists():
+        if not stub.is_file() or stub.samefile(shared):
+            logging.warning(f"{prefix}Cannot safely replace {stub}")
+            return StubResult.SKIPPED
+        original = stub.read_bytes()
+        lines = original.splitlines()
+        if source.encode() in lines:
+            return StubResult.READY
+        if header.encode() in lines:
+            logging.warning(f"{prefix}Check the modified source line in {stub}. Expected {source}")
+            return StubResult.SKIPPED
+        backup = create_backup_filename(stub)
+        if not confirm(f"Back up {stub} to {backup.name} and replace it with a local stub?", default=True):
+            return StubResult.SKIPPED
+        if not dry_run:
+            # Exclusive creation also protects a dangling symlink at the backup path.
+            with backup.open("xb") as f:
+                os.fchmod(f.fileno(), 0o600)
+                f.write(original)
+        logging.info(f"{prefix}Backed up {stub} to {backup}")
+
+    logging.info(f"{prefix}Installing local {stub} sourcing {shared}")
+    if not dry_run:
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(stub, content)
+    return StubResult.READY
 
 
 def _restore_gitconfig(
