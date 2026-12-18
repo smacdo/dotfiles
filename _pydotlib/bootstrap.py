@@ -605,9 +605,9 @@ DENYLIST_TEMPLATE = """\
 """
 
 
-def _git_local_config(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _git_hooks_config(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["git", "-C", str(repo_root), "config", "--local", *args],
+        ["git", "-C", str(repo_root), "config", *args],
         capture_output=True,
         text=True,
         check=False,
@@ -617,7 +617,10 @@ def _git_local_config(repo_root: Path, *args: str) -> subprocess.CompletedProces
 def _enable_leak_guard_hooks(repo_root: Path, dry_run: bool) -> None:
     dry_text = "[DRY RUN] " if dry_run else ""
     try:
-        if not (repo_root / ".git").exists():
+        # Path.exists() also hides permission errors on Python 3.14+.
+        try:
+            (repo_root / ".git").stat()
+        except FileNotFoundError:
             logging.debug(f"{dry_text}{repo_root} has no .git; skipping leak guard hooks")
             return
         # An invalid .git makes git walk up to a parent checkout; never configure that one.
@@ -635,7 +638,8 @@ def _enable_leak_guard_hooks(repo_root: Path, dry_run: bool) -> None:
                 f"Not enabling leak guard hooks: git resolves {repo_root} to the checkout at {top.stdout.strip()}"
             )
             return
-        current = _git_local_config(repo_root, "--get", "core.hooksPath")
+        # Respect hooks inherited from global or system config, too.
+        current = _git_hooks_config(repo_root, "--get", "core.hooksPath")
         if current.returncode == 0:
             value = current.stdout.strip()
             if value == "githooks":
@@ -651,7 +655,7 @@ def _enable_leak_guard_hooks(repo_root: Path, dry_run: bool) -> None:
         if dry_run:
             logging.info(f"{dry_text}Would set core.hooksPath=githooks in {repo_root}")
             return
-        result = _git_local_config(repo_root, "core.hooksPath", "githooks")
+        result = _git_hooks_config(repo_root, "--local", "core.hooksPath", "githooks")
         if result.returncode != 0:
             logging.warning(f"Could not enable leak guard hooks: {result.stderr.strip() or 'git failed'}")
             return

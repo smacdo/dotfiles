@@ -449,7 +449,7 @@ class NativeChecksSmokeTests(unittest.TestCase):
 class LeakGuardDenylistCheckTests(unittest.TestCase):
     def _find(self, checks, path):
         probe = MagicMock(return_value=_completed(0, stdout="leak-guard"))
-        found = [c for c in checks if path in c(probe).name and "leak-guard" in c(probe).name]
+        found = [c for c in checks if path in c(probe).name]
         self.assertEqual(len(found), 1)
         return found[0]
 
@@ -463,4 +463,10 @@ class LeakGuardDenylistCheckTests(unittest.TestCase):
     def test_registered_in_native_checks(self):
         for platform in ("linux", "darwin"):
             checks = build_native_checks("/h", "/h/.dotfiles", platform=platform)
-            self._assert_check(self._find(checks, "/h/.config/dotfiles/commit-denylist"))
+            # A personal file can replace the entire template.
+            path = "/h/.config/dotfiles/commit-denylist"
+            check = self._find(checks, path)
+            probe = MagicMock(return_value=_completed(0))
+            self.assertTrue(check(probe).passed)
+            probe.assert_called_once_with(["test", "-f", path])
+            self.assertFalse(check(MagicMock(return_value=_completed(1))).passed)

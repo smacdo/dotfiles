@@ -308,7 +308,7 @@ def build_native_checks(home: str, dotfiles: str, *, platform: str) -> list[Chec
         check_dir_exists(f"{xdg_state}/vim/tmp"),
         check_command_succeeds(["git", "config", "user.name"]),
         check_command_succeeds(["git", "config", "user.email"]),
-        check_file_contains(f"{home}/.config/dotfiles/commit-denylist", "leak-guard"),
+        check_command_succeeds(["test", "-f", f"{home}/.config/dotfiles/commit-denylist"]),
         check_command_silent(
             ["env", "DOTFILE_CI_TEST_MODE=1", "bash", "-lc", "true"]
         ),

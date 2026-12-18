@@ -2414,6 +2414,15 @@ class TestConfigureLeakGuard(unittest.TestCase):
         self.assertEqual(self._hooks_path(), ".husky")
         self.assertIn(".husky", "\n".join(r.getMessage() for r in cm.records))
 
+    def test_global_hooks_are_not_shadowed(self) -> None:
+        self._init_repo()
+        self.env["GIT_CONFIG_GLOBAL"] = str(self.home / ".gitconfig")
+        self.assertEqual(self._git("config", "--global", "core.hooksPath", ".hooks").returncode, 0)
+        with self.assertLogs(level="WARNING"):
+            self._run()
+        self.assertEqual(self._hooks_path(), "")
+        self.assertEqual(self._git("config", "--get", "core.hooksPath").stdout.strip(), ".hooks")
+
     def test_no_git_dir_still_writes_template(self) -> None:
         with self.assertNoLogs(level="ERROR"):
             self._run()
